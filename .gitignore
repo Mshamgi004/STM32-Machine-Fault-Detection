@@ -1,0 +1,30 @@
+# STM32CubeIDE build directories
+/Debug/
+/Release/
+
+# Generated build artifacts
+*.o
+*.d
+*.elf
+*.hex
+*.bin
+*.map
+*.list
+*.su
+*.cyclo
+
+# Debug launch configuration
+*.launch
+
+# Workspace metadata
+.metadata/
+
+# Reference documents
+*.[pP][dD][fF]
+
+# Personal development notes
+/CODE CHANGES STEP BY STEP.txt
+/PROJECT_OUTLINE.txt
+/SELF_PROJECT_DRAFT.txt
+/Technical challenges.txt
+/VIBRATION DATA CALCULATION.txt

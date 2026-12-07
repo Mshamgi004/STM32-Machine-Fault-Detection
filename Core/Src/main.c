@@ -1,0 +1,586 @@
+/* USER CODE BEGIN Header */
+/**
+  ******************************************************************************
+  * @file           : main.c
+  * @brief          : Main program body
+  ******************************************************************************
+  * @attention
+  *
+  * Copyright (c) 2026 STMicroelectronics.
+  * All rights reserved.
+  *
+  * This software is licensed under terms that can be found in the LICENSE file
+  * in the root directory of this software component.
+  * If no LICENSE file comes with this software, it is provided AS-IS.
+  *
+  ******************************************************************************
+  */
+/* USER CODE END Header */
+/* Includes ------------------------------------------------------------------*/
+#include "main.h"
+#include <stdio.h>
+#include <math.h>
+
+/* Private includes ----------------------------------------------------------*/
+/* USER CODE BEGIN Includes */
+
+/* USER CODE END Includes */
+
+/* Private typedef -----------------------------------------------------------*/
+/* USER CODE BEGIN PTD */
+/* USER CODE BEGIN PV */
+
+// Structure to hold the x,y and z values
+typedef struct {
+    int16_t x_axis_val;
+    int16_t y_axis_val;
+    int16_t z_axis_val;
+} AccelSampleVal_t;
+
+
+typedef enum
+{
+    VIBRATION_NORMAL = 0,
+    VIBRATION_ABNORMAL,
+    VIBRATION_CRITICAL
+} VibrationStatus_t;
+
+volatile VibrationStatus_t vibration_status;
+
+/* USER CODE END PV */
+
+/* USER CODE END PTD */
+
+/* Private define ------------------------------------------------------------*/
+/* USER CODE BEGIN PD */
+#define NUM_SAMPLES                     400            // ODR selection
+#define LIS3DSH_DATA_READY_TIMEOUT      100            // wait time for each sample being ready
+#define LIS3DSH_WHO_AM_I_REG            0x0F           // WHO_AM_I register default address
+#define LIS3DSH_EXPECTED_ID             0x3F           // WHO_AM_I register default value
+#define LIS3DSH_READ                    0x80           // Setting Bit 7 to 1 for reading
+#define LIS3DSH_CTRL_REG4               0x20           // CTRL_REG4 register default address
+#define LIS3DSH_CTRL_REG4_VALUE         0x7F           // CTRL_REG4 value 400 Hz, BDU=1, XYZ enabled
+#define LIS3DSH_OUT_X_L                 0x28           // x axis lower bit address
+#define LIS3DSH_CTRL_REG5               0x24           // CTRL_REG5 register default address
+#define LIS3DSH_FSCALE_MASK             (0x07 << 3)    // Applying FSCALE to set +-2g
+#define LIS3DSH_CTRL_REG6               0x25           // CTRL_REG6 register default address
+#define LIS3DSH_ADD_INC                 (1 << 4)       // Setting 4th bit to 1 for ADC_INC
+#define LIS3DSH_STATUS_REG              0x27           // Default status register address
+#define LIS3DSH_ZYXDA                   (1 << 3)       // Setting 3rd bit to 1 to enable ZYXDA (gives 0x08)
+#define LIS3DSH_SENSITIVITY_2G          0.00006f       // Configured for a full-scale measurement range of +-2g.
+#define VIBRATION_ABNORMAL_THRESHOLD    0.1f       // Vibration threshold set for abnormal condition
+#define VIBRATION_CRITICAL_THRESHOLD    0.8f       // Vibration threshold set for critical condition
+/* USER CODE END PD */
+
+/* Private macro -------------------------------------------------------------*/
+/* USER CODE BEGIN PM */
+
+/* USER CODE END PM */
+
+/* Private variables ---------------------------------------------------------*/
+SPI_HandleTypeDef hspi1;
+UART_HandleTypeDef huart2;
+AccelSampleVal_t accel_samples[NUM_SAMPLES];
+
+uint8_t status_reg_value = 0;
+uint8_t ctrl_reg4_value = 0;
+uint8_t ctrl_reg5_value = 0;
+uint8_t ctrl_reg6_value = 0;
+uint8_t acquisition_error = 0;
+uint8_t capture_complete = 0;
+
+uint32_t capture_count = 0;
+uint32_t wait_start_tick = 0;
+uint32_t sample_count = 0;
+uint32_t overrun_count = 0;
+uint32_t overrun_sample_index = 0;
+
+int32_t sum_x = 0;
+int32_t sum_y = 0;
+int32_t sum_z = 0;
+
+float avg_x = 0.0f;
+float avg_y = 0.0f;
+float avg_z = 0.0f;
+
+float sum_sq_x = 0.0f;
+float sum_sq_y = 0.0f;
+float sum_sq_z = 0.0f;
+
+float rms_x_counts = 0.0f;
+float rms_y_counts = 0.0f;
+float rms_z_counts = 0.0f;
+
+float rms_x_g = 0.0f;
+float rms_y_g = 0.0f;
+float rms_z_g = 0.0f;
+
+float rms_3d_g = 0.0f;
+
+
+
+/* USER CODE BEGIN PV */
+
+/* USER CODE END PV */
+
+/* Private function prototypes -----------------------------------------------*/
+void SystemClock_Config(void);
+static void MX_GPIO_Init(void);
+static void MX_SPI1_Init(void);
+static void MX_USART2_UART_Init(void);
+/* USER CODE BEGIN PFP */
+
+/* USER CODE END PFP */
+
+/* Private user code ---------------------------------------------------------*/
+/* USER CODE BEGIN 0 */
+
+// Read the register value of 0x0F (WHO_AM_I) register (ID)
+uint8_t LIS3DSH_ReadRegister(uint8_t reg)
+{
+    uint8_t spi_txData = (uint8_t)(reg | LIS3DSH_READ);               // spi_tx data output = 0x8F (0x0F | 0x80)
+    uint8_t spi_rxData = 0;
+
+    HAL_GPIO_WritePin(LIS3DSH_CS_GPIO_Port, LIS3DSH_CS_Pin, GPIO_PIN_RESET);     // set PE3 pin to LOW
+
+    HAL_SPI_Transmit(&hspi1, &spi_txData, 1, HAL_MAX_DELAY);            // slave receives (0x8F)
+
+    HAL_SPI_Receive(&hspi1, &spi_rxData, 1, HAL_MAX_DELAY);             // master receives (0x3F) which is WHO_AM_I register default value
+
+    HAL_GPIO_WritePin(LIS3DSH_CS_GPIO_Port, LIS3DSH_CS_Pin, GPIO_PIN_SET);       // set PE3 pin to HIGH
+
+    return spi_rxData;                                                 // master returns (0x3F)
+}
+
+// Write the register of CTRL_REG4 which has the operation of x,y,z axis
+void LIS3DSH_WriteRegister(uint8_t reg, uint8_t data)
+{
+    uint8_t spi_txData[2];
+
+    spi_txData[0] = (uint8_t)(reg & 0x7F);                         // spi_tx data output = 0x20  (0x20 & 0x7F) (0x7f used for write operation)
+    spi_txData[1] = data;                               // data = 0x7F (LIS3DSH_CTRL_REG4_VALUE)
+
+    HAL_GPIO_WritePin(LIS3DSH_CS_GPIO_Port, LIS3DSH_CS_Pin, GPIO_PIN_RESET);    // set PE3 pin to LOW
+
+    HAL_SPI_Transmit(&hspi1, spi_txData, 2, HAL_MAX_DELAY);     // spi_txData = [0x20, 0x7F] ; 0x20 command_byte , 0x7F data_byte
+
+    HAL_GPIO_WritePin(LIS3DSH_CS_GPIO_Port, LIS3DSH_CS_Pin, GPIO_PIN_SET);      // set PE3 pin to HIGH
+}
+
+// read the LIS3DSH x,y,z axis sensor values
+void LIS3DSH_ReadXYZ(AccelSampleVal_t *sample_val)
+{
+    uint8_t spi_tx_data[7] = {0};
+    uint8_t spi_rx_data[7] = {0};
+
+    spi_tx_data[0] = (uint8_t)(LIS3DSH_OUT_X_L | LIS3DSH_READ);      // Read command: 0x28 | 0x80 = 0xA8.
+
+    HAL_GPIO_WritePin(LIS3DSH_CS_GPIO_Port, LIS3DSH_CS_Pin, GPIO_PIN_RESET);      // set PE3 pin to LOW
+
+    HAL_SPI_TransmitReceive(&hspi1, spi_tx_data, spi_rx_data, 7, HAL_MAX_DELAY);   // send and receive data simultaneously
+
+    HAL_GPIO_WritePin(LIS3DSH_CS_GPIO_Port, LIS3DSH_CS_Pin, GPIO_PIN_SET);
+
+    // Fill the structure with respective x,y,z values
+    sample_val->x_axis_val = (int16_t)(((uint16_t)spi_rx_data[2] << 8) | spi_rx_data[1]);
+    sample_val->y_axis_val = (int16_t)(((uint16_t)spi_rx_data[4] << 8) | spi_rx_data[3]);
+    sample_val->z_axis_val = (int16_t)(((uint16_t)spi_rx_data[6] << 8) | spi_rx_data[5]);
+}
+
+static VibrationStatus_t Vibration_Classify(float rms_value)
+{
+    if (rms_value >= VIBRATION_CRITICAL_THRESHOLD)
+    {
+        return VIBRATION_CRITICAL;
+    }
+    else if (rms_value >= VIBRATION_ABNORMAL_THRESHOLD)
+    {
+        return VIBRATION_ABNORMAL;
+    }
+    else
+    {
+        return VIBRATION_NORMAL;
+    }
+}
+
+static void Vibration_UpdateLED(VibrationStatus_t status)
+{
+    switch (status)
+    {
+        case VIBRATION_NORMAL:
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
+            break;
+
+        case VIBRATION_ABNORMAL:
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_SET);
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
+            break;
+        case VIBRATION_CRITICAL:
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
+            break;
+        default:
+            break;
+    }
+}
+
+
+/* USER CODE END 0 */
+
+/**
+  * @brief  The application entry point.
+  * @retval int
+  */
+int main(void)
+{
+
+  /* USER CODE BEGIN 1 */
+  /* USER CODE END 1 */
+
+  /* MCU Configuration--------------------------------------------------------*/
+
+  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+  HAL_Init();
+
+  /* USER CODE BEGIN Init */
+
+  /* USER CODE END Init */
+
+  /* Configure the system clock */
+  SystemClock_Config();
+
+  /* USER CODE BEGIN SysInit */
+
+  /* USER CODE END SysInit */
+
+  /* Initialize all configured peripherals */
+  MX_GPIO_Init();
+  MX_SPI1_Init();
+  MX_USART2_UART_Init();
+  /* USER CODE BEGIN 2 */
+
+  // Identify the accelerometer sensor (0x3F) and configure CTRL_REG4 for calculating acceleration
+  LIS3DSH_ReadRegister(LIS3DSH_WHO_AM_I_REG);
+  LIS3DSH_WriteRegister(LIS3DSH_CTRL_REG4, LIS3DSH_CTRL_REG4_VALUE);
+
+  // Configure acceleration range for +-2G
+  ctrl_reg5_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG5);
+  ctrl_reg5_value = ctrl_reg5_value & (~LIS3DSH_FSCALE_MASK);
+  LIS3DSH_WriteRegister(LIS3DSH_CTRL_REG5, ctrl_reg5_value);
+
+  /* Enable automatic address increment */
+  ctrl_reg6_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG6);
+  ctrl_reg6_value = ctrl_reg6_value|LIS3DSH_ADD_INC;
+  LIS3DSH_WriteRegister(LIS3DSH_CTRL_REG6, ctrl_reg6_value);
+
+  /* Read back configuration registers */
+  ctrl_reg4_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG4);
+  ctrl_reg5_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG5);
+  ctrl_reg6_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG6);
+
+  /* Infinite loop */
+  /* USER CODE BEGIN WHILE */
+  while(1)
+  {
+	  sample_count = 0;
+	  acquisition_error = 0;
+	  capture_complete = 0;
+
+	  sum_x = 0;
+	  sum_y = 0;
+	  sum_z = 0;
+
+	  sum_sq_x = 0.0f;
+	  sum_sq_y = 0.0f;
+	  sum_sq_z = 0.0f;
+
+	  while (sample_count < NUM_SAMPLES)
+	    {
+	  	  status_reg_value = 0;
+	  	  wait_start_tick = HAL_GetTick();             // return no of ms elapsed since the HAL tick started.
+
+	  	  // Wait until a new complete XYZ sample is available.
+	  	  while ((status_reg_value & LIS3DSH_ZYXDA) == 0)
+	  	  {
+	  		  // continue polling
+	  		  status_reg_value = LIS3DSH_ReadRegister(LIS3DSH_STATUS_REG);
+
+	  		  // check if elapsed time has crossed the required timeout for getting next sample
+	  		  if ((HAL_GetTick() - wait_start_tick) >= LIS3DSH_DATA_READY_TIMEOUT)
+	  		  {
+	  			  acquisition_error = 1;
+	  			  break;
+	  		  }
+	  	  }
+
+	  	  if (acquisition_error != 0)
+	  	  {
+	  		  break;
+	  	  }
+
+	  	  // read new sample and store in structure
+	  	  LIS3DSH_ReadXYZ(&accel_samples[sample_count]);
+	  	  sample_count++;
+	    }
+
+	    // Acquisition loop has finished. Calculate mean only if all samples were captured.
+	    if ((acquisition_error == 0) && (sample_count == NUM_SAMPLES))
+	    {
+	  	  // calculate the sum and mean of x,y and z values
+	        for (uint32_t i = 0; i < NUM_SAMPLES; i++)
+	        {
+	            sum_x = sum_x + accel_samples[i].x_axis_val;
+	            sum_y = sum_y + accel_samples[i].y_axis_val;
+	            sum_z = sum_z + accel_samples[i].z_axis_val;
+	        }
+	        avg_x = (float)sum_x / NUM_SAMPLES;
+	        avg_y = (float)sum_y / NUM_SAMPLES;
+	        avg_z = (float)sum_z / NUM_SAMPLES;
+
+	        // calculate the x,y,z deviations and set it close to 0
+	        for (uint32_t i = 0; i < NUM_SAMPLES; i++)
+	        {
+	            float x_deviation = (float)accel_samples[i].x_axis_val - avg_x;
+	            float y_deviation = (float)accel_samples[i].y_axis_val - avg_y;
+	            float z_deviation = (float)accel_samples[i].z_axis_val - avg_z;
+
+	            // squaring the deviations to remove negative values
+	            sum_sq_x = sum_sq_x + (x_deviation * x_deviation);
+	            sum_sq_y = sum_sq_y + (y_deviation * y_deviation);
+	            sum_sq_z = sum_sq_z + (z_deviation * z_deviation);
+	        }
+
+	        // Calculate the mean for RMS values of each x,y and z
+	        rms_x_counts = sqrtf(sum_sq_x / NUM_SAMPLES);
+	        rms_y_counts = sqrtf(sum_sq_y / NUM_SAMPLES);
+	        rms_z_counts = sqrtf(sum_sq_z / NUM_SAMPLES);
+
+	        // square root of RMS values
+	        rms_x_g = rms_x_counts * LIS3DSH_SENSITIVITY_2G;
+	        rms_y_g = rms_y_counts * LIS3DSH_SENSITIVITY_2G;
+	        rms_z_g = rms_z_counts * LIS3DSH_SENSITIVITY_2G;
+
+	        // final combined RMS value calculation
+	        rms_3d_g = sqrtf((rms_x_g * rms_x_g) + (rms_y_g * rms_y_g) + (rms_z_g * rms_z_g));
+
+	        /* Vibration classification */
+	        vibration_status = Vibration_Classify(rms_3d_g);
+	        /* Fault indication */
+	        Vibration_UpdateLED(vibration_status);
+	        /* System heartbeat */
+	        HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_12);
+
+	        capture_complete = 1;
+	        capture_count++;
+	    }
+	    else
+	    {
+	  	  HAL_Delay(100);
+	    }
+  }
+
+  // Complete the capture after reading 400 samples
+//  if ((sample_count == NUM_SAMPLES) && (acquisition_error == 0))
+//  {
+//	  capture_complete = 1;
+//  }
+//
+//  while (1)
+//  {
+//      __NOP();
+//  }
+    /* USER CODE END WHILE */
+//	status_reg_value = LIS3DSH_ReadRegister(LIS3DSH_STATUS_REG);
+//	HAL_Delay(10);
+  /* USER CODE END 2 */
+}
+
+/**
+  * @brief System Clock Configuration
+  * @retval None
+  */
+void SystemClock_Config(void)
+{
+  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+
+  /** Configure the main internal regulator output voltage
+  */
+  __HAL_RCC_PWR_CLK_ENABLE();
+  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
+
+  /** Initializes the RCC Oscillators according to the specified parameters
+  * in the RCC_OscInitTypeDef structure.
+  */
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_NONE;
+  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Initializes the CPU, AHB and APB buses clocks
+  */
+  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
+                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
+  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_0) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+/**
+  * @brief SPI1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_SPI1_Init(void)
+{
+
+  /* USER CODE BEGIN SPI1_Init 0 */
+
+  /* USER CODE END SPI1_Init 0 */
+
+  /* USER CODE BEGIN SPI1_Init 1 */
+
+  /* USER CODE END SPI1_Init 1 */
+  /* SPI1 parameter configuration*/
+  hspi1.Instance = SPI1;
+  hspi1.Init.Mode = SPI_MODE_MASTER;
+  hspi1.Init.Direction = SPI_DIRECTION_2LINES;
+  hspi1.Init.DataSize = SPI_DATASIZE_8BIT;
+  hspi1.Init.CLKPolarity = SPI_POLARITY_LOW;
+  hspi1.Init.CLKPhase = SPI_PHASE_1EDGE;
+  hspi1.Init.NSS = SPI_NSS_SOFT;
+  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_2;
+  hspi1.Init.FirstBit = SPI_FIRSTBIT_MSB;
+  hspi1.Init.TIMode = SPI_TIMODE_DISABLE;
+  hspi1.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
+  hspi1.Init.CRCPolynomial = 10;
+  if (HAL_SPI_Init(&hspi1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN SPI1_Init 2 */
+
+  /* USER CODE END SPI1_Init 2 */
+
+}
+
+/**
+  * @brief USART2 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_USART2_UART_Init(void)
+{
+
+  /* USER CODE BEGIN USART2_Init 0 */
+
+  /* USER CODE END USART2_Init 0 */
+
+  /* USER CODE BEGIN USART2_Init 1 */
+
+  /* USER CODE END USART2_Init 1 */
+  huart2.Instance = USART2;
+  huart2.Init.BaudRate = 115200;
+  huart2.Init.WordLength = UART_WORDLENGTH_8B;
+  huart2.Init.StopBits = UART_STOPBITS_1;
+  huart2.Init.Parity = UART_PARITY_NONE;
+  huart2.Init.Mode = UART_MODE_TX_RX;
+  huart2.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  huart2.Init.OverSampling = UART_OVERSAMPLING_16;
+  if (HAL_UART_Init(&huart2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN USART2_Init 2 */
+
+  /* USER CODE END USART2_Init 2 */
+
+}
+
+/**
+  * @brief GPIO Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_GPIO_Init(void)
+{
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+  /* USER CODE BEGIN MX_GPIO_Init_1 */
+
+  /* USER CODE END MX_GPIO_Init_1 */
+
+  /* GPIO Ports Clock Enable */
+  __HAL_RCC_GPIOE_CLK_ENABLE();
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+  __HAL_RCC_GPIOD_CLK_ENABLE();
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(LIS3DSH_CS_GPIO_Port, LIS3DSH_CS_Pin, GPIO_PIN_SET);
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12|GPIO_PIN_13|GPIO_PIN_14|GPIO_PIN_15, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin : LIS3DSH_CS_Pin */
+  GPIO_InitStruct.Pin = LIS3DSH_CS_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(LIS3DSH_CS_GPIO_Port, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : PD12 PD13 PD14 PD15 */
+  GPIO_InitStruct.Pin = GPIO_PIN_12|GPIO_PIN_13|GPIO_PIN_14|GPIO_PIN_15;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
+
+  /* USER CODE BEGIN MX_GPIO_Init_2 */
+
+  /* USER CODE END MX_GPIO_Init_2 */
+}
+
+/* USER CODE BEGIN 4 */
+
+/* USER CODE END 4 */
+
+/**
+  * @brief  This function is executed in case of error occurrence.
+  * @retval None
+  */
+void Error_Handler(void)
+{
+  /* USER CODE BEGIN Error_Handler_Debug */
+  /* User can add his own implementation to report the HAL error return state */
+  __disable_irq();
+  while (1)
+  {
+  }
+  /* USER CODE END Error_Handler_Debug */
+}
+#ifdef USE_FULL_ASSERT
+/**
+  * @brief  Reports the name of the source file and the source line number
+  *         where the assert_param error has occurred.
+  * @param  file: pointer to the source file name
+  * @param  line: assert_param error line source number
+  * @retval None
+  */
+void assert_failed(uint8_t *file, uint32_t line)
+{
+  /* USER CODE BEGIN 6 */
+  /* User can add his own implementation to report the file name and line number,
+     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
+  /* USER CODE END 6 */
+}
+#endif /* USE_FULL_ASSERT */

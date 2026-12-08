@@ -18,7 +18,6 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include <stdio.h>
 #include <math.h>
 
 /* Private includes ----------------------------------------------------------*/
@@ -31,13 +30,14 @@
 /* USER CODE BEGIN PV */
 
 // Structure to hold the x,y and z values
-typedef struct {
+typedef struct
+{
     int16_t x_axis_val;
     int16_t y_axis_val;
     int16_t z_axis_val;
 } AccelSampleVal_t;
 
-
+// Different vibration levels used for alert generation
 typedef enum
 {
     VIBRATION_NORMAL = 0,
@@ -45,7 +45,6 @@ typedef enum
     VIBRATION_CRITICAL
 } VibrationStatus_t;
 
-volatile VibrationStatus_t vibration_status;
 
 /* USER CODE END PV */
 
@@ -68,8 +67,8 @@ volatile VibrationStatus_t vibration_status;
 #define LIS3DSH_STATUS_REG              0x27           // Default status register address
 #define LIS3DSH_ZYXDA                   (1 << 3)       // Setting 3rd bit to 1 to enable ZYXDA (gives 0x08)
 #define LIS3DSH_SENSITIVITY_2G          0.00006f       // Configured for a full-scale measurement range of +-2g.
-#define VIBRATION_ABNORMAL_THRESHOLD    0.1f       // Vibration threshold set for abnormal condition
-#define VIBRATION_CRITICAL_THRESHOLD    0.8f       // Vibration threshold set for critical condition
+#define VIBRATION_ABNORMAL_THRESHOLD    0.1f       	   // Vibration threshold set for abnormal condition
+#define VIBRATION_CRITICAL_THRESHOLD    0.8f           // Vibration threshold set for critical condition
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -79,21 +78,18 @@ volatile VibrationStatus_t vibration_status;
 
 /* Private variables ---------------------------------------------------------*/
 SPI_HandleTypeDef hspi1;
-UART_HandleTypeDef huart2;
+// UART_HandleTypeDef huart2;
 AccelSampleVal_t accel_samples[NUM_SAMPLES];
+VibrationStatus_t vibration_status;
 
 uint8_t status_reg_value = 0;
-uint8_t ctrl_reg4_value = 0;
 uint8_t ctrl_reg5_value = 0;
 uint8_t ctrl_reg6_value = 0;
 uint8_t acquisition_error = 0;
 uint8_t capture_complete = 0;
-
 uint32_t capture_count = 0;
 uint32_t wait_start_tick = 0;
 uint32_t sample_count = 0;
-uint32_t overrun_count = 0;
-uint32_t overrun_sample_index = 0;
 
 int32_t sum_x = 0;
 int32_t sum_y = 0;
@@ -118,7 +114,6 @@ float rms_z_g = 0.0f;
 float rms_3d_g = 0.0f;
 
 
-
 /* USER CODE BEGIN PV */
 
 /* USER CODE END PV */
@@ -127,7 +122,7 @@ float rms_3d_g = 0.0f;
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_SPI1_Init(void);
-static void MX_USART2_UART_Init(void);
+// static void MX_USART2_UART_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -152,6 +147,7 @@ uint8_t LIS3DSH_ReadRegister(uint8_t reg)
     return spi_rxData;                                                 // master returns (0x3F)
 }
 
+
 // Write the register of CTRL_REG4 which has the operation of x,y,z axis
 void LIS3DSH_WriteRegister(uint8_t reg, uint8_t data)
 {
@@ -167,7 +163,7 @@ void LIS3DSH_WriteRegister(uint8_t reg, uint8_t data)
     HAL_GPIO_WritePin(LIS3DSH_CS_GPIO_Port, LIS3DSH_CS_Pin, GPIO_PIN_SET);      // set PE3 pin to HIGH
 }
 
-// read the LIS3DSH x,y,z axis sensor values
+// Read the LIS3DSH x,y,z axis sensor values
 void LIS3DSH_ReadXYZ(AccelSampleVal_t *sample_val)
 {
     uint8_t spi_tx_data[7] = {0};
@@ -179,14 +175,16 @@ void LIS3DSH_ReadXYZ(AccelSampleVal_t *sample_val)
 
     HAL_SPI_TransmitReceive(&hspi1, spi_tx_data, spi_rx_data, 7, HAL_MAX_DELAY);   // send and receive data simultaneously
 
-    HAL_GPIO_WritePin(LIS3DSH_CS_GPIO_Port, LIS3DSH_CS_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(LIS3DSH_CS_GPIO_Port, LIS3DSH_CS_Pin, GPIO_PIN_SET);       // set PE3 pin to HIGH
 
-    // Fill the structure with respective x,y,z values
+    // Convert the raw SPI response into actual signed X, Y and Z acceleration values and
+    // fill the structure with respective x,y,z values by combining both Higher bit [7:0] and lower bit [15:8] data
     sample_val->x_axis_val = (int16_t)(((uint16_t)spi_rx_data[2] << 8) | spi_rx_data[1]);
     sample_val->y_axis_val = (int16_t)(((uint16_t)spi_rx_data[4] << 8) | spi_rx_data[3]);
     sample_val->z_axis_val = (int16_t)(((uint16_t)spi_rx_data[6] << 8) | spi_rx_data[5]);
 }
 
+// Vibration status mapping based on conditional cases
 static VibrationStatus_t Vibration_Classify(float rms_value)
 {
     if (rms_value >= VIBRATION_CRITICAL_THRESHOLD)
@@ -203,28 +201,27 @@ static VibrationStatus_t Vibration_Classify(float rms_value)
     }
 }
 
+// Update LED based on vibration status events
 static void Vibration_UpdateLED(VibrationStatus_t status)
 {
     switch (status)
     {
-        case VIBRATION_NORMAL:
-            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_RESET);
-            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
-            break;
-
-        case VIBRATION_ABNORMAL:
-            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_SET);
-            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
-            break;
-        case VIBRATION_CRITICAL:
-            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_RESET);
-            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
-            break;
-        default:
-            break;
+       case VIBRATION_NORMAL:
+           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_RESET);
+           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
+           break;
+       case VIBRATION_ABNORMAL:
+           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_SET);
+           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
+           break;
+       case VIBRATION_CRITICAL:
+           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_RESET);
+           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
+           break;
+       default:
+           break;
     }
 }
-
 
 /* USER CODE END 0 */
 
@@ -257,7 +254,7 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_SPI1_Init();
-  MX_USART2_UART_Init();
+  // MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
 
   // Identify the accelerometer sensor (0x3F) and configure CTRL_REG4 for calculating acceleration
@@ -274,29 +271,29 @@ int main(void)
   ctrl_reg6_value = ctrl_reg6_value|LIS3DSH_ADD_INC;
   LIS3DSH_WriteRegister(LIS3DSH_CTRL_REG6, ctrl_reg6_value);
 
-  /* Read back configuration registers */
-  ctrl_reg4_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG4);
-  ctrl_reg5_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG5);
-  ctrl_reg6_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG6);
+//  /* Read back configuration registers */
+//  ctrl_reg4_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG4);
+//  ctrl_reg5_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG5);
+//  ctrl_reg6_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG6);
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while(1)
   {
+	  // Reset variables for every new reading
 	  sample_count = 0;
 	  acquisition_error = 0;
 	  capture_complete = 0;
-
 	  sum_x = 0;
 	  sum_y = 0;
 	  sum_z = 0;
-
 	  sum_sq_x = 0.0f;
 	  sum_sq_y = 0.0f;
 	  sum_sq_z = 0.0f;
 
+	  // Loop through till total no of samples to be calculated
 	  while (sample_count < NUM_SAMPLES)
-	    {
+	  {
 	  	  status_reg_value = 0;
 	  	  wait_start_tick = HAL_GetTick();             // return no of ms elapsed since the HAL tick started.
 
@@ -338,7 +335,7 @@ int main(void)
 	        avg_y = (float)sum_y / NUM_SAMPLES;
 	        avg_z = (float)sum_z / NUM_SAMPLES;
 
-	        // calculate the x,y,z deviations and set it close to 0
+	        // calculate the x,y,z deviations and set it close to 0 for grabbing gravitational force value
 	        for (uint32_t i = 0; i < NUM_SAMPLES; i++)
 	        {
 	            float x_deviation = (float)accel_samples[i].x_axis_val - avg_x;
@@ -364,13 +361,13 @@ int main(void)
 	        // final combined RMS value calculation
 	        rms_3d_g = sqrtf((rms_x_g * rms_x_g) + (rms_y_g * rms_y_g) + (rms_z_g * rms_z_g));
 
-	        /* Vibration classification */
+	        //  Vibration classification
 	        vibration_status = Vibration_Classify(rms_3d_g);
-	        /* Fault indication */
+	        // Fault detection update using LED's
 	        Vibration_UpdateLED(vibration_status);
-	        /* System heartbeat */
+	        // Continue system heart-beat
 	        HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_12);
-
+	        // All samples for x,y,z calculated
 	        capture_complete = 1;
 	        capture_count++;
 	    }
@@ -379,20 +376,6 @@ int main(void)
 	  	  HAL_Delay(100);
 	    }
   }
-
-  // Complete the capture after reading 400 samples
-//  if ((sample_count == NUM_SAMPLES) && (acquisition_error == 0))
-//  {
-//	  capture_complete = 1;
-//  }
-//
-//  while (1)
-//  {
-//      __NOP();
-//  }
-    /* USER CODE END WHILE */
-//	status_reg_value = LIS3DSH_ReadRegister(LIS3DSH_STATUS_REG);
-//	HAL_Delay(10);
   /* USER CODE END 2 */
 }
 
@@ -480,33 +463,33 @@ static void MX_SPI1_Init(void)
   * @param None
   * @retval None
   */
-static void MX_USART2_UART_Init(void)
-{
-
-  /* USER CODE BEGIN USART2_Init 0 */
-
-  /* USER CODE END USART2_Init 0 */
-
-  /* USER CODE BEGIN USART2_Init 1 */
-
-  /* USER CODE END USART2_Init 1 */
-  huart2.Instance = USART2;
-  huart2.Init.BaudRate = 115200;
-  huart2.Init.WordLength = UART_WORDLENGTH_8B;
-  huart2.Init.StopBits = UART_STOPBITS_1;
-  huart2.Init.Parity = UART_PARITY_NONE;
-  huart2.Init.Mode = UART_MODE_TX_RX;
-  huart2.Init.HwFlowCtl = UART_HWCONTROL_NONE;
-  huart2.Init.OverSampling = UART_OVERSAMPLING_16;
-  if (HAL_UART_Init(&huart2) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN USART2_Init 2 */
-
-  /* USER CODE END USART2_Init 2 */
-
-}
+//static void MX_USART2_UART_Init(void)
+//{
+//
+//  /* USER CODE BEGIN USART2_Init 0 */
+//
+//  /* USER CODE END USART2_Init 0 */
+//
+//  /* USER CODE BEGIN USART2_Init 1 */
+//
+//  /* USER CODE END USART2_Init 1 */
+//  huart2.Instance = USART2;
+//  huart2.Init.BaudRate = 115200;
+//  huart2.Init.WordLength = UART_WORDLENGTH_8B;
+//  huart2.Init.StopBits = UART_STOPBITS_1;
+//  huart2.Init.Parity = UART_PARITY_NONE;
+//  huart2.Init.Mode = UART_MODE_TX_RX;
+//  huart2.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+//  huart2.Init.OverSampling = UART_OVERSAMPLING_16;
+//  if (HAL_UART_Init(&huart2) != HAL_OK)
+//  {
+//    Error_Handler();
+//  }
+//  /* USER CODE BEGIN USART2_Init 2 */
+//
+//  /* USER CODE END USART2_Init 2 */
+//
+//}
 
 /**
   * @brief GPIO Initialization Function

@@ -52,23 +52,31 @@ typedef enum
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define NUM_SAMPLES                     400            // ODR selection
-#define LIS3DSH_DATA_READY_TIMEOUT      100            // wait time for each sample being ready
-#define LIS3DSH_WHO_AM_I_REG            0x0F           // WHO_AM_I register default address
-#define LIS3DSH_EXPECTED_ID             0x3F           // WHO_AM_I register default value
-#define LIS3DSH_READ                    0x80           // Setting Bit 7 to 1 for reading
-#define LIS3DSH_CTRL_REG4               0x20           // CTRL_REG4 register default address
-#define LIS3DSH_CTRL_REG4_VALUE         0x7F           // CTRL_REG4 value 400 Hz, BDU=1, XYZ enabled
-#define LIS3DSH_OUT_X_L                 0x28           // x axis lower bit address
-#define LIS3DSH_CTRL_REG5               0x24           // CTRL_REG5 register default address
-#define LIS3DSH_FSCALE_MASK             (0x07 << 3)    // Applying FSCALE to set +-2g
-#define LIS3DSH_CTRL_REG6               0x25           // CTRL_REG6 register default address
-#define LIS3DSH_ADD_INC                 (1 << 4)       // Setting 4th bit to 1 for ADC_INC
-#define LIS3DSH_STATUS_REG              0x27           // Default status register address
-#define LIS3DSH_ZYXDA                   (1 << 3)       // Setting 3rd bit to 1 to enable ZYXDA (gives 0x08)
-#define LIS3DSH_SENSITIVITY_2G          0.00006f       // Configured for a full-scale measurement range of +-2g.
-#define VIBRATION_ABNORMAL_THRESHOLD    0.1f       	   // Vibration threshold set for abnormal condition
-#define VIBRATION_CRITICAL_THRESHOLD    0.8f           // Vibration threshold set for critical condition
+#define NUM_SAMPLES                     400            					// ODR selection
+#define LIS3DSH_DATA_READY_TIMEOUT      100            				    // wait time for each sample being ready
+#define LIS3DSH_WHO_AM_I_REG            0x0F                            // WHO_AM_I register default address
+#define LIS3DSH_EXPECTED_ID             0x3F           					// WHO_AM_I register default value
+#define LIS3DSH_READ                    0x80           				    // Setting Bit 7 to 1 for reading
+#define LIS3DSH_CTRL_REG4               0x20           				    // CTRL_REG4 register default address
+#define LIS3DSH_CTRL_REG4_VALUE         0x7F           					// CTRL_REG4 value 400 Hz, BDU=1, XYZ enabled
+#define LIS3DSH_OUT_X_L                 0x28           					// x axis lower bit address
+#define LIS3DSH_CTRL_REG5               0x24           					// CTRL_REG5 register default address
+#define LIS3DSH_FSCALE_MASK             (0x07 << 3)    					// Applying FSCALE to set +-2g
+#define LIS3DSH_CTRL_REG6               0x25           					// CTRL_REG6 register default address
+#define LIS3DSH_ADD_INC                 (1 << 4)       					// Setting 4th bit to 1 for ADC_INC
+#define LIS3DSH_STATUS_REG              0x27           					// Default status register address
+#define LIS3DSH_ZYXDA                   (1 << 3)       					// Setting 3rd bit to 1 to enable ZYXDA (gives 0x08)
+#define LIS3DSH_SENSITIVITY_2G          0.00006f       					// Configured for a full-scale measurement range of +-2g.
+#define VIBRATION_ABNORMAL_THRESHOLD    0.1f       	   					// Vibration threshold set for abnormal condition
+#define VIBRATION_CRITICAL_THRESHOLD    0.8f           					// Vibration threshold set for critical condition
+#define NTC_ADC_TIMEOUT 				10             					// timeout for ADC timeout
+#define NTC_FIXED_RESISTANCE  			10000.0f       					// 10 k ohm resitor value
+#define NTC_ADC_BITS          			12U            					// 12 bit resolution set for ADC
+#define NTC_ADC_COUNTS        			(1U << NTC_ADC_BITS)   			// Total of 4096
+#define NTC_ADC_MAX_COUNT     			(NTC_ADC_COUNTS - 1U)  			// maximum count is 4095
+#define NTC_BETA_CONSTANT         		3950.0f							// B constant value
+#define NTC_REFERENCE_TEMP_K     		298.15f							// TK value Tc = Tk + 273.15
+#define NTC_KELVIN_OFFSET         		273.15f							// Kelvin offset
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -79,6 +87,7 @@ typedef enum
 /* Private variables ---------------------------------------------------------*/
 SPI_HandleTypeDef hspi1;
 // UART_HandleTypeDef huart2;
+ADC_HandleTypeDef hadc1;
 AccelSampleVal_t accel_samples[NUM_SAMPLES];
 VibrationStatus_t vibration_status;
 
@@ -113,16 +122,16 @@ float rms_z_g = 0.0f;
 
 float rms_3d_g = 0.0f;
 
-
-/* USER CODE BEGIN PV */
-
-/* USER CODE END PV */
+volatile uint32_t adc_raw_value = 0;
+volatile float ntc_resistance = 0.0f;
+volatile float ntc_temperature_celsius = 0.0f;
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_SPI1_Init(void);
 // static void MX_USART2_UART_Init(void);
+static void MX_ADC1_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -130,6 +139,7 @@ static void MX_SPI1_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+// TODO: Fine tune Timeout and remove using HAL_MAX_DELAY
 // Read the register value of 0x0F (WHO_AM_I) register (ID)
 uint8_t LIS3DSH_ReadRegister(uint8_t reg)
 {
@@ -223,6 +233,75 @@ static void Vibration_UpdateLED(VibrationStatus_t status)
     }
 }
 
+// Read directly NTC thermistor ADC value
+static void NTC_ReadADC(void)
+{
+    // Start ADC conversion
+    if (HAL_ADC_Start(&hadc1) != HAL_OK)
+    {
+        Error_Handler();
+    }
+
+    // Wait for conversion completion
+    if (HAL_ADC_PollForConversion(&hadc1, NTC_ADC_TIMEOUT) != HAL_OK)
+    {
+        HAL_ADC_Stop(&hadc1);
+        Error_Handler();
+    }
+
+    // Read the converted ADC value
+    adc_raw_value = HAL_ADC_GetValue(&hadc1);
+
+    // Stop ADC
+    if (HAL_ADC_Stop(&hadc1) != HAL_OK)
+    {
+        Error_Handler();
+    }
+}
+
+// Calculate NTC resistance in ohms from the raw ADC count using voltage divider equation
+static void NTC_CalculateResistance(void)
+{
+    if ((adc_raw_value == 0U) || (adc_raw_value >= NTC_ADC_MAX_COUNT))
+    {
+        Error_Handler();
+        return;
+    }
+
+    ntc_resistance = (NTC_FIXED_RESISTANCE * (float)adc_raw_value) /
+                     (NTC_ADC_COUNTS - adc_raw_value);
+}
+
+// Calculate temperature from Beta equation after grabbing NTC resistance
+static void NTC_CalculateTemperature(void)
+{
+    float resistance_ratio;
+    float log_value;
+    float inverse_temperature;
+    float temperature_kelvin;
+
+    // Calculate resistance ratio (R/R0)
+    resistance_ratio = ntc_resistance / NTC_FIXED_RESISTANCE;
+
+    // Calculate natural logarithm of resistance ratio
+    log_value = logf(resistance_ratio);
+
+    // Calculate reciprocal temperature using Beta equation
+    inverse_temperature = (1.0f / NTC_REFERENCE_TEMP_K) + (log_value / NTC_BETA_CONSTANT);
+
+    // Validate reciprocal temperature
+    if (inverse_temperature <= 0.0f)
+    {
+        Error_Handler();
+        return;
+    }
+    // Calculate absolute temperature in Kelvin
+    temperature_kelvin = 1.0f / inverse_temperature;
+
+    // Convert Kelvin to Celsius
+    ntc_temperature_celsius = temperature_kelvin - NTC_KELVIN_OFFSET;
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -255,6 +334,7 @@ int main(void)
   MX_GPIO_Init();
   MX_SPI1_Init();
   // MX_USART2_UART_Init();
+  MX_ADC1_Init();
   /* USER CODE BEGIN 2 */
 
   // Identify the accelerometer sensor (0x3F) and configure CTRL_REG4 for calculating acceleration
@@ -365,6 +445,12 @@ int main(void)
 	        vibration_status = Vibration_Classify(rms_3d_g);
 	        // Fault detection update using LED's
 	        Vibration_UpdateLED(vibration_status);
+	        // Read NTC thermistor ADC values
+	        NTC_ReadADC();
+	        // Calculate NTC thermistor resistance
+	        NTC_CalculateResistance();
+	        // Calculate temperature using Beta equation based on NTC resistance
+	        NTC_CalculateTemperature();
 	        // Continue system heart-beat
 	        HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_12);
 	        // All samples for x,y,z calculated
@@ -377,6 +463,8 @@ int main(void)
 	    }
   }
   /* USER CODE END 2 */
+
+  /* USER CODE END 3 */
 }
 
 /**
@@ -418,6 +506,58 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
+}
+
+/**
+  * @brief ADC1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_ADC1_Init(void)
+{
+
+  /* USER CODE BEGIN ADC1_Init 0 */
+
+  /* USER CODE END ADC1_Init 0 */
+
+  ADC_ChannelConfTypeDef sConfig = {0};
+
+  /* USER CODE BEGIN ADC1_Init 1 */
+
+  /* USER CODE END ADC1_Init 1 */
+
+  /** Configure the global features of the ADC (Clock, Resolution, Data Alignment and number of conversion)
+  */
+  hadc1.Instance = ADC1;
+  hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV2;
+  hadc1.Init.Resolution = ADC_RESOLUTION_12B;
+  hadc1.Init.ScanConvMode = DISABLE;
+  hadc1.Init.ContinuousConvMode = DISABLE;
+  hadc1.Init.DiscontinuousConvMode = DISABLE;
+  hadc1.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_NONE;
+  hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;
+  hadc1.Init.DataAlign = ADC_DATAALIGN_RIGHT;
+  hadc1.Init.NbrOfConversion = 1;
+  hadc1.Init.DMAContinuousRequests = DISABLE;
+  hadc1.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
+  if (HAL_ADC_Init(&hadc1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure for the selected ADC regular channel its corresponding rank in the sequencer and its sample time.
+  */
+  sConfig.Channel = ADC_CHANNEL_11;
+  sConfig.Rank = 1;
+  sConfig.SamplingTime = ADC_SAMPLETIME_3CYCLES;
+  if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN ADC1_Init 2 */
+
+  /* USER CODE END ADC1_Init 2 */
+
 }
 
 /**
@@ -467,11 +607,11 @@ static void MX_SPI1_Init(void)
 //{
 //
 //  /* USER CODE BEGIN USART2_Init 0 */
-//
+////
 //  /* USER CODE END USART2_Init 0 */
 //
 //  /* USER CODE BEGIN USART2_Init 1 */
-//
+////
 //  /* USER CODE END USART2_Init 1 */
 //  huart2.Instance = USART2;
 //  huart2.Init.BaudRate = 115200;
@@ -486,7 +626,7 @@ static void MX_SPI1_Init(void)
 //    Error_Handler();
 //  }
 //  /* USER CODE BEGIN USART2_Init 2 */
-//
+////
 //  /* USER CODE END USART2_Init 2 */
 //
 //}
@@ -505,6 +645,7 @@ static void MX_GPIO_Init(void)
 
   /* GPIO Ports Clock Enable */
   __HAL_RCC_GPIOE_CLK_ENABLE();
+  __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
 

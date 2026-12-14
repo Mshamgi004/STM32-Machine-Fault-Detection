@@ -45,6 +45,21 @@ typedef enum
     VIBRATION_CRITICAL
 } VibrationStatus_t;
 
+// Different temperature levels used for alert generation
+typedef enum
+{
+    TEMPERATURE_NORMAL = 0,
+    TEMPERATURE_ABNORMAL,
+    TEMPERATURE_CRITICAL
+} TemperatureStatus_t;
+
+// Overall machine health status
+typedef enum
+{
+    MACHINE_NORMAL = 0,
+    MACHINE_ABNORMAL,
+    MACHINE_CRITICAL
+} MachineStatus_t;
 
 /* USER CODE END PV */
 
@@ -52,31 +67,33 @@ typedef enum
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define NUM_SAMPLES                     400            					// ODR selection
-#define LIS3DSH_DATA_READY_TIMEOUT      100            				    // wait time for each sample being ready
-#define LIS3DSH_WHO_AM_I_REG            0x0F                            // WHO_AM_I register default address
-#define LIS3DSH_EXPECTED_ID             0x3F           					// WHO_AM_I register default value
-#define LIS3DSH_READ                    0x80           				    // Setting Bit 7 to 1 for reading
-#define LIS3DSH_CTRL_REG4               0x20           				    // CTRL_REG4 register default address
-#define LIS3DSH_CTRL_REG4_VALUE         0x7F           					// CTRL_REG4 value 400 Hz, BDU=1, XYZ enabled
-#define LIS3DSH_OUT_X_L                 0x28           					// x axis lower bit address
-#define LIS3DSH_CTRL_REG5               0x24           					// CTRL_REG5 register default address
-#define LIS3DSH_FSCALE_MASK             (0x07 << 3)    					// Applying FSCALE to set +-2g
-#define LIS3DSH_CTRL_REG6               0x25           					// CTRL_REG6 register default address
-#define LIS3DSH_ADD_INC                 (1 << 4)       					// Setting 4th bit to 1 for ADC_INC
-#define LIS3DSH_STATUS_REG              0x27           					// Default status register address
-#define LIS3DSH_ZYXDA                   (1 << 3)       					// Setting 3rd bit to 1 to enable ZYXDA (gives 0x08)
-#define LIS3DSH_SENSITIVITY_2G          0.00006f       					// Configured for a full-scale measurement range of +-2g.
-#define VIBRATION_ABNORMAL_THRESHOLD    0.1f       	   					// Vibration threshold set for abnormal condition
-#define VIBRATION_CRITICAL_THRESHOLD    0.8f           					// Vibration threshold set for critical condition
-#define NTC_ADC_TIMEOUT 				10             					// timeout for ADC timeout
-#define NTC_FIXED_RESISTANCE  			10000.0f       					// 10 k ohm resitor value
-#define NTC_ADC_BITS          			12U            					// 12 bit resolution set for ADC
-#define NTC_ADC_COUNTS        			(1U << NTC_ADC_BITS)   			// Total of 4096
-#define NTC_ADC_MAX_COUNT     			(NTC_ADC_COUNTS - 1U)  			// maximum count is 4095
-#define NTC_BETA_CONSTANT         		3950.0f							// B constant value
-#define NTC_REFERENCE_TEMP_K     		298.15f							// TK value Tc = Tk + 273.15
-#define NTC_KELVIN_OFFSET         		273.15f							// Kelvin offset
+#define NUM_SAMPLES                     	400            					// ODR selection
+#define LIS3DSH_DATA_READY_TIMEOUT      	100            				    // wait time for each sample being ready
+#define LIS3DSH_WHO_AM_I_REG            	0x0F                            // WHO_AM_I register default address
+#define LIS3DSH_EXPECTED_ID             	0x3F           					// WHO_AM_I register default value
+#define LIS3DSH_READ                    	0x80           				    // Setting Bit 7 to 1 for reading
+#define LIS3DSH_CTRL_REG4               	0x20           				    // CTRL_REG4 register default address
+#define LIS3DSH_CTRL_REG4_VALUE         	0x7F           					// CTRL_REG4 value 400 Hz, BDU=1, XYZ enabled
+#define LIS3DSH_OUT_X_L                 	0x28           					// x axis lower bit address
+#define LIS3DSH_CTRL_REG5               	0x24           					// CTRL_REG5 register default address
+#define LIS3DSH_FSCALE_MASK             	(0x07 << 3)    					// Applying FSCALE to set +-2g
+#define LIS3DSH_CTRL_REG6               	0x25           					// CTRL_REG6 register default address
+#define LIS3DSH_ADD_INC                 	(1 << 4)       					// Setting 4th bit to 1 for ADC_INC
+#define LIS3DSH_STATUS_REG              	0x27           					// Default status register address
+#define LIS3DSH_ZYXDA                   	(1 << 3)       					// Setting 3rd bit to 1 to enable ZYXDA (gives 0x08)
+#define LIS3DSH_SENSITIVITY_2G          	0.00006f       					// Configured for a full-scale measurement range of +-2g.
+#define VIBRATION_ABNORMAL_THRESHOLD    	0.1f       	   					// Vibration threshold set for abnormal condition
+#define VIBRATION_CRITICAL_THRESHOLD    	0.8f           					// Vibration threshold set for critical condition
+#define NTC_ADC_TIMEOUT 					10             					// timeout for ADC timeout
+#define NTC_FIXED_RESISTANCE  				10000.0f       					// 10 k ohm resitor value
+#define NTC_ADC_BITS          				12U            					// 12 bit resolution set for ADC
+#define NTC_ADC_COUNTS        				(1U << NTC_ADC_BITS)   			// Total of 4096
+#define NTC_ADC_MAX_COUNT     				(NTC_ADC_COUNTS - 1U)  			// maximum count is 4095
+#define NTC_BETA_CONSTANT         			3950.0f							// B constant value
+#define NTC_REFERENCE_TEMP_K     			298.15f							// TK value Tc = Tk + 273.15
+#define NTC_KELVIN_OFFSET         			273.15f							// Kelvin offset
+#define TEMPERATURE_ABNORMAL_THRESHOLD    	35.0f 							// temp abnormal threshold
+#define TEMPERATURE_CRITICAL_THRESHOLD    	50.0f                           // temp critical threshold
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -90,6 +107,8 @@ SPI_HandleTypeDef hspi1;
 ADC_HandleTypeDef hadc1;
 AccelSampleVal_t accel_samples[NUM_SAMPLES];
 VibrationStatus_t vibration_status;
+TemperatureStatus_t temperature_status;
+MachineStatus_t machine_status;
 
 uint8_t status_reg_value = 0;
 uint8_t ctrl_reg5_value = 0;
@@ -211,27 +230,27 @@ static VibrationStatus_t Vibration_Classify(float rms_value)
     }
 }
 
-// Update LED based on vibration status events
-static void Vibration_UpdateLED(VibrationStatus_t status)
-{
-    switch (status)
-    {
-       case VIBRATION_NORMAL:
-           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_RESET);
-           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
-           break;
-       case VIBRATION_ABNORMAL:
-           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_SET);
-           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
-           break;
-       case VIBRATION_CRITICAL:
-           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_RESET);
-           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
-           break;
-       default:
-           break;
-    }
-}
+//// Update LED based on vibration status events
+//static void Vibration_UpdateLED(VibrationStatus_t status)
+//{
+//    switch (status)
+//    {
+//       case VIBRATION_NORMAL:
+//           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_RESET);
+//           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
+//           break;
+//       case VIBRATION_ABNORMAL:
+//           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_SET);
+//           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
+//           break;
+//       case VIBRATION_CRITICAL:
+//           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_RESET);
+//           HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
+//           break;
+//       default:
+//           break;
+//    }
+//}
 
 // Read directly NTC thermistor ADC value
 static void NTC_ReadADC(void)
@@ -266,6 +285,7 @@ static void NTC_CalculateResistance(void)
     {
         Error_Handler();
         return;
+
     }
 
     ntc_resistance = (NTC_FIXED_RESISTANCE * (float)adc_raw_value) /
@@ -301,6 +321,69 @@ static void NTC_CalculateTemperature(void)
     // Convert Kelvin to Celsius
     ntc_temperature_celsius = temperature_kelvin - NTC_KELVIN_OFFSET;
 }
+
+
+// Temperature status mapping based on conditional cases
+static TemperatureStatus_t Temperature_Classify(float temperature)
+{
+    if (temperature >= TEMPERATURE_CRITICAL_THRESHOLD)
+    {
+        return TEMPERATURE_CRITICAL;
+    }
+    else if (temperature >= TEMPERATURE_ABNORMAL_THRESHOLD)
+    {
+        return TEMPERATURE_ABNORMAL;
+    }
+    else
+    {
+        return TEMPERATURE_NORMAL;
+    }
+}
+
+
+// Determine overall machine condition based on sensor status
+static MachineStatus_t Machine_Classify(VibrationStatus_t vibration, TemperatureStatus_t temperature)
+{
+    if ((vibration == VIBRATION_CRITICAL) || (temperature == TEMPERATURE_CRITICAL))
+    {
+        return MACHINE_CRITICAL;
+    }
+    else if ((vibration == VIBRATION_ABNORMAL) || (temperature == TEMPERATURE_ABNORMAL))
+    {
+        return MACHINE_ABNORMAL;
+    }
+    else
+    {
+        return MACHINE_NORMAL;
+    }
+}
+
+
+// Update LED based on overall machine condition
+static void Machine_UpdateLED(MachineStatus_t status)
+{
+    switch (status)
+    {
+        case MACHINE_NORMAL:
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
+            break;
+
+        case MACHINE_ABNORMAL:
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_SET);
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
+            break;
+
+        case MACHINE_CRITICAL:
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET);
+            break;
+
+        default:
+            break;
+    }
+}
+
 
 /* USER CODE END 0 */
 
@@ -444,13 +527,23 @@ int main(void)
 	        //  Vibration classification
 	        vibration_status = Vibration_Classify(rms_3d_g);
 	        // Fault detection update using LED's
-	        Vibration_UpdateLED(vibration_status);
+	        // Vibration_UpdateLED(vibration_status);
 	        // Read NTC thermistor ADC values
 	        NTC_ReadADC();
 	        // Calculate NTC thermistor resistance
 	        NTC_CalculateResistance();
 	        // Calculate temperature using Beta equation based on NTC resistance
 	        NTC_CalculateTemperature();
+
+	        // Temperature classification
+	        temperature_status = Temperature_Classify(ntc_temperature_celsius);
+
+	        // Overall machine fault classification
+	        machine_status = Machine_Classify(vibration_status, temperature_status);
+
+	        // Update machine fault indication using LEDs
+	        Machine_UpdateLED(machine_status);
+
 	        // Continue system heart-beat
 	        HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_12);
 	        // All samples for x,y,z calculated

@@ -1,0 +1,71 @@
+ADC TO NTC RESISTANCE CONVERSION
+STM32F407 - Machine Fault Detection System
+
+Q1. What are our parameters?
+Fixed resistor = 10000 ohms (nominal)
+ADC resolution = 12 bits
+VREF = 2.8 V (assumed)
+Circuit: Supply -> Fixed resistor -> PC1 junction -> NTC -> GND
+
+Q2. What are the ADC counts and resolution?
+ADC counts = 2^12 = 4096
+Maximum code = 4096 - 1 = 4095
+1 LSB = 2.8 / 4096 = 0.6836 mV
+
+Q3. What is the voltage divider equation?
+I = VCC / (R_fixed + R_NTC)
+VOUT = I * R_NTC
+VOUT = VCC * R_NTC / (R_fixed + R_NTC)
+Rearranging: R_NTC = R_fixed * VOUT / (VCC - VOUT)
+
+Q4. How is the ADC value calculated?
+ADC_raw ≈ (VIN / VREF) * 4096
+Example: (1.3815 / 2.8) * 4096 ≈ 2021 counts
+The SAR ADC performs the conversion internally.
+HAL_ADC_GetValue() reads the result.
+
+Q5. How is VOUT calculated from ADC counts?
+VOUT ≈ ADC_raw * VREF / 4096
+Room: 2021 * 2.8 / 4096 = 1.3815 V
+Heating: 1851 * 2.8 / 4096 = 1.2653 V
+Cooling: 2011 * 2.8 / 4096 = 1.3747 V
+These are estimated voltages, not independent measurements.
+
+Q6. How is NTC resistance calculated directly from ADC counts?
+Substitute VOUT = ADC_raw * VREF / 4096 into the divider equation.
+Assuming VCC = VREF, the reference voltage cancels.
+R_NTC = R_fixed * ADC_raw / (4096 - ADC_raw)
+
+Room temperature:
+R_NTC = 10000 * 2021 / (4096 - 2021)
+Result = 9739.76 ohms
+
+After heating for 60 seconds:
+R_NTC = 10000 * 1851 / (4096 - 1851)
+Result = 8244.99 ohms
+
+After cooling:
+R_NTC = 10000 * 2011 / (4096 - 2011)
+Result = 9645.08 ohms
+
+Q7. What were our final live test results?
+Room:    ADC = 2021, resistance = 9739.75879 ohms
+Heating: ADC = 1851, resistance = 8244.98926 ohms
+Cooling: ADC = 2011, resistance = 9645.08398 ohms
+Heating drop = (9739.76 - 8244.99) / 9739.76 * 100 = 15.35%
+Cooling difference = (9739.76 - 9645.08) / 9739.76 * 100 = 0.97%
+Result: PASS - resistance decreases on heating and recovers on cooling.
+
+Q8. Why did ADC saturation produce 40950000 ohms?
+ADC_raw = 4095 (incorrect ground connection during debugging)
+R_NTC = 10000 * 4095 / (4096 - 4095) = 40950000 ohms
+Invalid measurement for our test.
+Validation rejects ADC_raw == 0 or ADC_raw >= 4095.
+
+Q9. What is our ADC sampling time?
+ADC clock = 16 MHz / 2 = 8 MHz
+Sampling time = 28 / 8000000 = 3.5 microseconds
+Total conversion time = (28 + 12) / 8000000 = 5 microseconds
+
+Note: Only final corrected-wiring readings are used for validation.
+Absolute accuracy and equality of divider supply and ADC reference remain to be verified.

@@ -1,0 +1,39 @@
+									TEMP DATA CALCULATION
+
+
+
+
+STEP 1 : ADC TO RESISTANCE TEMP CALCULATION 
+
+1st voltage divider equation
+I = VCC / (R_fixed + R_NTC)
+VOUT = I * R_NTC
+VOUT = VCC * R_NTC / (R_fixed + R_NTC)
+Hence,  R_NTC = R_fixed * VOUT / (VCC - VOUT)
+
+2nd ADC value calculated
+ADC_raw = (VIN / VREF) * 4096
+Example: (1.3815 / 2.8) * 4096 = 2021 counts
+
+
+3rd VOUT calculated from ADC counts
+VOUT = ADC_raw * VREF / 4096
+Room temp: 2021 * 2.8 / 4096 = 1.3815 V
+Heating temp: 1851 * 2.8 / 4096 = 1.2653 V
+Back to normal room temp: 2011 * 2.8 / 4096 = 1.3747 V
+
+
+Finally, 4th NTC resistance calculated directly from ADC counts
+VOUT = ADC_raw * VREF / 4096 
+Assuming VCC = VREF, the reference voltage cancels.
+R_NTC = R_fixed * ADC_raw / (4096 - ADC_raw)
+
+RESULT.....
+
+
+Final NTC resistance validation results
+
+Test case					ADC count			Resistance (ohm) 
+Room temperature				2021				9739.76	
+After heating					1851				8244.99	
+Back to room temp				2011				9645.08	

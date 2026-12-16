@@ -16,7 +16,6 @@ typedef enum
 } TemperatureStatus_t;
 
 /* Public API */
-
 TemperatureStatus_t Temperature_Classify(float temperature);
 
 #endif

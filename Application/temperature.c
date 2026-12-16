@@ -1,7 +1,6 @@
 #include "temperature.h"
 
 // Temperature status mapping based on conditional cases
-
 TemperatureStatus_t Temperature_Classify(float temperature)
 {
     if (temperature >= TEMPERATURE_CRITICAL_THRESHOLD)

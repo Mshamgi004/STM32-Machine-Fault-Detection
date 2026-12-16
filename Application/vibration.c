@@ -1,6 +1,7 @@
 #include <math.h>
 #include "vibration.h"
 #include "lis3dsh.h"
+#include "app_config.h"
 
 /* RMS variables */
 

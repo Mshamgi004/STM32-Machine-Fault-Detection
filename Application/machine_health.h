@@ -5,7 +5,6 @@
 #include "temperature.h"
 
 /* Overall machine health status */
-
 typedef enum
 {
     MACHINE_NORMAL = 0,
@@ -14,9 +13,7 @@ typedef enum
 } MachineStatus_t;
 
 /* Public APIs */
-
 MachineStatus_t Machine_Classify(VibrationStatus_t vibration, TemperatureStatus_t temperature);
-
 void Machine_UpdateLED(MachineStatus_t status);
 
 #endif

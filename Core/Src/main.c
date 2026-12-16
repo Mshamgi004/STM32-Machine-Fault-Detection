@@ -25,6 +25,7 @@
 #include "temperature.h"
 #include "ntc.h"
 #include "machine_health.h"
+#include "app_config.h"
 // #include "bsp_gpio.h"
 // #include "bsp_spi.h"
 
@@ -75,7 +76,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define LIS3DSH_DATA_READY_TIMEOUT      	100            				    // wait time for each sample being ready
+// #define LIS3DSH_DATA_READY_TIMEOUT      	100            				    // wait time for each sample being ready
 //#define LIS3DSH_WHO_AM_I_REG            	0x0F                            // WHO_AM_I register default address
 //#define LIS3DSH_EXPECTED_ID             	0x3F           					// WHO_AM_I register default value
 //#define LIS3DSH_READ                    	0x80           				    // Setting Bit 7 to 1 for reading

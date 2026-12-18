@@ -79,29 +79,24 @@ void LIS3DSH_ReadXYZ(AccelSampleVal_t *sample_val)
     sample_val->z_axis_val = (int16_t)(((uint16_t)spi_rx_data[6] << 8) | spi_rx_data[5]);
 }
 
-/* Initialize LIS3DSH accelerometer */
-
+// Initialize LIS3DSH accelerometer
 void LIS3DSH_Init(void)
 {
     uint8_t ctrl_reg5_value = 0;
     uint8_t ctrl_reg6_value = 0;
 
-     // Identify the accelerometer sensor (0x3F) and configure CTRL_REG4 for calculating acceleration
-     LIS3DSH_ReadRegister(LIS3DSH_WHO_AM_I_REG);
-     LIS3DSH_WriteRegister(LIS3DSH_CTRL_REG4, LIS3DSH_CTRL_REG4_VALUE);
+    // Identify the accelerometer sensor (0x3F) and configure CTRL_REG4 for calculating acceleration
+    LIS3DSH_ReadRegister(LIS3DSH_WHO_AM_I_REG);
+    LIS3DSH_WriteRegister(LIS3DSH_CTRL_REG4, LIS3DSH_CTRL_REG4_VALUE);
 
-     // Configure acceleration range for +-2G
-     ctrl_reg5_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG5);
-     ctrl_reg5_value = ctrl_reg5_value & (~LIS3DSH_FSCALE_MASK);
-     LIS3DSH_WriteRegister(LIS3DSH_CTRL_REG5, ctrl_reg5_value);
+    // Configure acceleration range for +-2G
+    // NOTE: We choose +-2g because our desk prototype primarily measures low-amplitude vibration
+    ctrl_reg5_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG5);
+    ctrl_reg5_value = ctrl_reg5_value & (~LIS3DSH_FSCALE_MASK);
+    LIS3DSH_WriteRegister(LIS3DSH_CTRL_REG5, ctrl_reg5_value);
 
-     /* Enable automatic address increment */
-     ctrl_reg6_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG6);
-     ctrl_reg6_value = ctrl_reg6_value|LIS3DSH_ADD_INC;
-     LIS3DSH_WriteRegister(LIS3DSH_CTRL_REG6, ctrl_reg6_value);
-
-//     /* Read back configuration registers */
-//     ctrl_reg4_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG4);
-//     ctrl_reg5_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG5);
-//     ctrl_reg6_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG6);
+    // Enable automatic address increment */
+    ctrl_reg6_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG6);
+    ctrl_reg6_value = ctrl_reg6_value|LIS3DSH_ADD_INC;
+    LIS3DSH_WriteRegister(LIS3DSH_CTRL_REG6, ctrl_reg6_value);
 }

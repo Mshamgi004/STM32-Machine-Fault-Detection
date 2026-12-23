@@ -95,7 +95,7 @@ void LIS3DSH_Init(void)
     ctrl_reg5_value = ctrl_reg5_value & (~LIS3DSH_FSCALE_MASK);
     LIS3DSH_WriteRegister(LIS3DSH_CTRL_REG5, ctrl_reg5_value);
 
-    // Enable automatic address increment */
+    // Enable automatic address increment
     ctrl_reg6_value = LIS3DSH_ReadRegister(LIS3DSH_CTRL_REG6);
     ctrl_reg6_value = ctrl_reg6_value|LIS3DSH_ADD_INC;
     LIS3DSH_WriteRegister(LIS3DSH_CTRL_REG6, ctrl_reg6_value);

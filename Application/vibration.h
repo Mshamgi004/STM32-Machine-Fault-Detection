@@ -17,6 +17,15 @@ typedef enum
     VIBRATION_CRITICAL
 } VibrationStatus_t;
 
+
+typedef struct
+{
+    uint32_t cycle_id;
+    uint32_t timestamp_ms;
+    float rms_g;
+    VibrationStatus_t status;
+} VibrationData_t;
+
 /* RMS variables */
 extern float rms_x_g;
 extern float rms_y_g;

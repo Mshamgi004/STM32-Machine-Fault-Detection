@@ -63,21 +63,21 @@ ADC_HandleTypeDef hadc1;
 AccelSampleVal_t accel_samples[VIBRATION_BUFFER_COUNT][NUM_SAMPLES];
 VibrationStatus_t vibration_status;
 TemperatureStatus_t temperature_status;
-MachineStatus_t machine_status;
+MachineStatus_t machine_status = MACHINE_NORMAL;
 
-uint8_t status_reg_value = 0;
-uint8_t acquisition_error = 0;
-uint8_t capture_complete = 0;
-uint32_t capture_count = 0;
-uint32_t wait_start_tick = 0;
-uint32_t sample_count = 0;
+volatile uint8_t status_reg_value = 0;
+volatile uint8_t acquisition_error = 0;
+volatile uint8_t capture_complete = 0;
+volatile uint32_t capture_count = 0;
+volatile uint32_t wait_start_tick = 0;
+volatile uint32_t sample_count = 0;
 
 // Debug variables
 volatile uint32_t acquisition_start_tick = 0;
 volatile uint32_t acquisition_end_tick = 0;
 volatile uint32_t acquisition_time_ms = 0;
 volatile uint32_t acquisition_period_ms = 0;
-// volatile uint32_t previous_acquisition_start_tick = 0;
+volatile uint32_t previous_acquisition_start_tick = 0;
 
 volatile uint32_t processing_start_tick = 0;
 volatile uint32_t processing_end_tick = 0;
@@ -90,19 +90,51 @@ volatile uint32_t temperature_processing_time_ms = 0;
 volatile uint32_t acq_to_proc_gap_ms;
 volatile uint32_t acq_to_temp_gap_ms;
 
+volatile uint32_t inter_cycle_gap_ms_1 = 0U;
+volatile uint32_t inter_cycle_overrun_count_1 = 0U;
+volatile uint8_t inter_cycle_status_reg_1 = 0U;
+
+volatile uint32_t inter_cycle_gap_ms_2 = 0U;
+volatile uint32_t inter_cycle_overrun_count_2 = 0U;
+volatile uint8_t inter_cycle_status_reg_2 = 0U;
+
+volatile uint32_t total_samples_acquired = 0U;
+volatile uint32_t samples_per_second = 0U;
+volatile uint32_t sampling_elapsed_ms = 0U;
+volatile uint32_t in_window_overrun_count = 0U;
+volatile uint32_t total_samples_processed = 0U;
+
+volatile uint32_t samples_in_interval = 0U;
+volatile uint32_t measured_interval_ms = 0U;
+volatile float actual_sampling_rate_hz = 0.0f;
+
 TaskHandle_t temperatureTaskHandle = NULL;
 TaskHandle_t vibrationAcqTaskHandle = NULL;
 TaskHandle_t vibrationProcTaskHandle = NULL;
+TaskHandle_t systemMonitorTaskHandle = NULL;
 
-QueueHandle_t free_sample_Buffer = NULL;
-QueueHandle_t ready_sample_Buffer = NULL;
+QueueHandle_t free_buffer_index_queue = NULL;
+QueueHandle_t ready_buffer_index_queue = NULL;
 QueueHandle_t temperature_trigger_queue;
+QueueHandle_t vibration_result_queue = NULL;
+QueueHandle_t temperature_result_queue = NULL;
 
 volatile uint32_t processing_cycle_id;
 volatile uint32_t processing_capture_timestamp;
 
 volatile uint32_t temperature_cycle_id;
-volatile uint32_t temperature_capture_timestamp;
+volatile uint32_t temperature_trigger_timestamp;
+
+
+#define SAMPLE_TEST_DURATION 10
+volatile uint32_t sample_count_log[SAMPLE_TEST_DURATION] = {0};
+volatile uint32_t interval_time_log[SAMPLE_TEST_DURATION] = {0};
+volatile uint32_t data_dump_count = 0;
+volatile uint8_t sample_test_complete = 0;
+
+volatile uint32_t monitor_cycle_id = 0U;
+
+volatile uint32_t sensor_wait_count[VIBRATION_BUFFER_COUNT] = {0U};
 
 
 /* Definitions for defaultTask */
@@ -126,17 +158,20 @@ void StartDefaultTask(void *argument);
 void TemperatureTask(void *arg);
 void VibrationAcqTask(void *arg);
 void VibrationProcTask(void *arg);
+void SystemMonitorTask(void *arg);
 
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
-/* Private user code ---------------------------------------------------------*/
-/* USER CODE BEGIN 0 */
+///* Private user code ---------------------------------------------------------*/
+///* USER CODE BEGIN 0 */
 void TemperatureTask(void *arg)
 {
 	// TickType_t lastWakeTime = xTaskGetTickCount();    // schedule the next execution based on fixed time
 	VibrationBufferInfo_t vib_trigger_info;
+	TemperatureData_t temperature_result;
+
 	while(1)
 	{
 		if (xQueueReceive(temperature_trigger_queue, &vib_trigger_info, portMAX_DELAY) == pdPASS)
@@ -144,8 +179,8 @@ void TemperatureTask(void *arg)
 			temperature_start_tick = HAL_GetTick();
 
 			temperature_cycle_id = vib_trigger_info.cycle_id;
-			temperature_capture_timestamp = vib_trigger_info.timestamp_ms;
-			acq_to_temp_gap_ms = temperature_start_tick - vib_trigger_info.timestamp_ms;
+			temperature_trigger_timestamp  = vib_trigger_info.timestamp_ms;
+			acq_to_temp_gap_ms = temperature_start_tick - temperature_trigger_timestamp;
 			// Read NTC thermistor ADC value
 			NTC_ReadADC();
 			// Calculate NTC resistance
@@ -155,11 +190,22 @@ void TemperatureTask(void *arg)
 			// Temperature classification
 			temperature_status = Temperature_Classify(ntc_temperature_celsius);
 
+			temperature_result.cycle_id = vib_trigger_info.cycle_id;
+			temperature_result.timestamp_ms = vib_trigger_info.timestamp_ms;
+			temperature_result.temperature_c = ntc_temperature_celsius;
+			temperature_result.status = temperature_status;
+
 			temperature_end_tick = HAL_GetTick();
 
 			temperature_processing_time_ms = temperature_end_tick - temperature_start_tick;
 
 			acq_to_temp_gap_ms = temperature_start_tick - acquisition_end_tick;
+
+            // Publish temperature result */
+            if (xQueueSend(temperature_result_queue, &temperature_result, 0) != pdPASS)
+            {
+                Error_Handler();
+            }
 		}
 		// vTaskDelayUntil(&lastWakeTime, pdMS_TO_TICKS(1000));
 	}
@@ -168,31 +214,32 @@ void TemperatureTask(void *arg)
 
 void VibrationAcqTask(void *arg)
 {
-	uint8_t acq_buffer_index = 0;    // store buffer indices
-	uint32_t previous_start_tick = 0U;
-	uint8_t first_capture = 1U;
-	TickType_t last_wake_time = xTaskGetTickCount();
-	// Assign cycle ID
-	acquisition_cycle_id++;
-	vib_buffer_info[acq_buffer_index].cycle_id = acquisition_cycle_id;
+	uint8_t acq_buffer_index = 0;    // store buffer indices sent from the queue
+	uint32_t previous_start_tick = 0; // debug variable to store the previous acquisition period
+	// TickType_t last_wake_time = xTaskGetTickCount(); // get current FreeRTOS tick count
+
+	uint32_t sampling_start_tick = HAL_GetTick();
+	uint32_t previous_sample_total = 0;
+
 
 	while(1)
 	{
-	  if(xQueueReceive(free_sample_Buffer, &acq_buffer_index, portMAX_DELAY) == pdPASS)
+	  if(xQueueReceive(free_buffer_index_queue, &acq_buffer_index, portMAX_DELAY) == pdPASS)
 	  {
+		  // Assign cycle ID
+		  acquisition_cycle_id++;
+		  vib_buffer_info[acq_buffer_index].cycle_id = acquisition_cycle_id;
 		  // Reset acquisition variables
 		  sample_count = 0;
 		  acquisition_error = 0;
 		  capture_complete = 0;
 		  acquisition_start_tick = HAL_GetTick();
 
-
-		  if (first_capture == 0U)
+		  if (acquisition_cycle_id > 1U)
 		  {
-		      acquisition_period_ms = acquisition_start_tick - previous_start_tick;
+		      acquisition_period_ms = acquisition_start_tick - previous_start_tick;    // calculate acquisition period ms
 		  }
-		  previous_start_tick = acquisition_start_tick;
-		  first_capture = 0U;
+		  previous_start_tick = acquisition_start_tick;    // saving the current acquisition start timestamp so that it becomes the previous timestamp
 		  // Acquire 400 accelerometer samples
 		  while (sample_count < NUM_SAMPLES)
 		  {
@@ -202,6 +249,7 @@ void VibrationAcqTask(void *arg)
 			  // Wait until new XYZ data is available
 			  while ((status_reg_value & LIS3DSH_ZYXDA) == 0)
 			  {
+				  // returns 0x0F value from reading the required bits for XYZ coordinate reading from LIS3DSH status register
 				  status_reg_value = LIS3DSH_ReadRegister(LIS3DSH_STATUS_REG);
 				  // Check data ready timeout and break the polling loop
 				  if ((HAL_GetTick() - wait_start_tick) >= LIS3DSH_DATA_READY_TIMEOUT)
@@ -214,6 +262,7 @@ void VibrationAcqTask(void *arg)
 				  // only when accelerometer data is not ready
 				  if ((status_reg_value & LIS3DSH_ZYXDA) == 0)
 				  {
+					  sensor_wait_count[acq_buffer_index]++;
 					  vTaskDelay(1);
 				  }
 			  }
@@ -224,14 +273,51 @@ void VibrationAcqTask(void *arg)
 				  break;
 			  }
 
-			  // Read and store XYZ sample in acquired buffer
+			  if ((status_reg_value & LIS3DSH_ZYXOR) != 0U)
+			  {
+			      in_window_overrun_count++;
+			  }
+			  // Read and store XYZ sample in acquired buffer based on index
 			  LIS3DSH_ReadXYZ(&accel_samples[acq_buffer_index][sample_count]);
 			  sample_count++;
+			  total_samples_acquired++;
+
+//			  sampling_elapsed_ms = HAL_GetTick() - sampling_start_tick;
+//
+//			  if (sampling_elapsed_ms >= 1000U)
+//			  {
+//				  samples_per_second = total_samples_acquired - previous_sample_total;
+//			      previous_sample_total = total_samples_acquired;
+//			      sampling_start_tick = HAL_GetTick();
+//			  }
+			  uint32_t current_tick = HAL_GetTick();
+
+			  sampling_elapsed_ms = current_tick - sampling_start_tick;
+
+			  if (sampling_elapsed_ms >= 1000U)
+			  {
+			      samples_in_interval = total_samples_acquired - previous_sample_total;
+			      measured_interval_ms = sampling_elapsed_ms;
+			      // check actual sampling rate of ODR
+			      actual_sampling_rate_hz = ((float)samples_in_interval * 1000.0f) / measured_interval_ms;
+
+			      if (data_dump_count < SAMPLE_TEST_DURATION)
+				  {
+					  sample_count_log[data_dump_count] = samples_in_interval;
+					  interval_time_log[data_dump_count] = measured_interval_ms;
+					  data_dump_count++;
+					  if (data_dump_count == SAMPLE_TEST_DURATION)
+					  {
+						  sample_test_complete = 1;
+					  }
+				  }
+			      previous_sample_total = total_samples_acquired;
+			      sampling_start_tick = current_tick;
+			  }
 		  }
 
 		  acquisition_end_tick = HAL_GetTick();
-		  acquisition_time_ms = acquisition_end_tick - acquisition_start_tick;    // put for debug purpose to calculate the max time . Currently it is 977 ms.
-
+		  acquisition_time_ms = acquisition_end_tick - acquisition_start_tick;    // put for debug purpose to calculate the max time . Currently it is approx 977 ms.
 
 		  // Process only after successful acquisition
 		  if ((acquisition_error == 0) && (sample_count == NUM_SAMPLES))
@@ -246,7 +332,7 @@ void VibrationAcqTask(void *arg)
 			      Error_Handler();
 			  }
               // Transfer ownership to processing task
-              if (xQueueSend(ready_sample_Buffer, &acq_buffer_index, 0) != pdPASS)
+              if (xQueueSend(ready_buffer_index_queue, &acq_buffer_index, 0) != pdPASS)
               {
                   Error_Handler();
               }
@@ -254,13 +340,38 @@ void VibrationAcqTask(void *arg)
 		  else
 		  {
 	          // Return incomplete buffer to free queue
-			  if (xQueueSend(free_sample_Buffer, &acq_buffer_index, 0) != pdPASS)
+			  if (xQueueSend(free_buffer_index_queue, &acq_buffer_index, 0) != pdPASS)
 			  {
 				 Error_Handler();
 			  }
 		  }
+
+		  // Measure the gap after acquisition completion
+		  inter_cycle_gap_ms_1 = HAL_GetTick() - acquisition_end_tick;
+
+		  // Check accelerometer STATUS register
+		  inter_cycle_status_reg_1 = LIS3DSH_ReadRegister(LIS3DSH_STATUS_REG);
+
+		  // Check for data overrun
+		  if ((inter_cycle_status_reg_1 & LIS3DSH_ZYXOR) != 0U)
+		  {
+		      inter_cycle_overrun_count_1++;
+		  }
+
 		  //vTaskDelay(pdMS_TO_TICKS(100));
-		  vTaskDelayUntil(&last_wake_time, pdMS_TO_TICKS(1000));
+		  // vTaskDelayUntil(&last_wake_time, pdMS_TO_TICKS(1000));
+
+		  // Measure the gap after acquisition completion
+		  inter_cycle_gap_ms_2 = HAL_GetTick() - acquisition_end_tick;
+
+		  // Check accelerometer STATUS register
+		  inter_cycle_status_reg_2 = LIS3DSH_ReadRegister(LIS3DSH_STATUS_REG);
+
+		  // Check for data overrun
+		  if ((inter_cycle_status_reg_2 & LIS3DSH_ZYXOR) != 0U)
+		  {
+		      inter_cycle_overrun_count_2++;
+		  }
 	   }
 	}
 }
@@ -269,10 +380,11 @@ void VibrationAcqTask(void *arg)
 void VibrationProcTask(void *arg)
 {
 	uint8_t proc_buffer_index = 0;    // store buffer indices
+	VibrationData_t vibration_result;
 
 	while(1)
 	{
-		if(xQueueReceive(ready_sample_Buffer, &proc_buffer_index, portMAX_DELAY) == pdPASS)
+		if(xQueueReceive(ready_buffer_index_queue, &proc_buffer_index, portMAX_DELAY) == pdPASS)
 		{
 			if(proc_buffer_index >= VIBRATION_BUFFER_COUNT)
 			{
@@ -293,17 +405,68 @@ void VibrationProcTask(void *arg)
 			if (rms_3d_g >= 0.0f)
 			{
 				vibration_status = Vibration_Classify(rms_3d_g);
+				vibration_result.cycle_id = processing_cycle_id;
+				vibration_result.timestamp_ms = processing_capture_timestamp;
+				vibration_result.rms_g = rms_3d_g;
+				vibration_result.status = vibration_status;
 			}
 			processing_end_tick = HAL_GetTick();
 			processing_time_ms = processing_end_tick - processing_start_tick;   // put for debug purpose to calculate the max time . Currently it is 5 ms.
-			// Return processed buffer to free queue
-			if (xQueueSend(free_sample_Buffer, &proc_buffer_index, 0) != pdPASS)
+			// Return processed buffer index back to free queue for next cycle
+			if (xQueueSend(free_buffer_index_queue, &proc_buffer_index, 0) != pdPASS)
 			{
 				Error_Handler();
+			}
+
+			// Publish valid vibration result
+			if (rms_3d_g >= 0.0f)
+			{
+				if (xQueueSend(vibration_result_queue, &vibration_result, 0) != pdPASS)
+				{
+					Error_Handler();
+				}
 			}
 		}
 	}
 }
+
+void SystemMonitorTask(void *arg)
+{
+    VibrationData_t vibration_result;
+    TemperatureData_t temperature_result;
+
+    while (1)
+    {
+        // Receive vibration result
+        xQueueReceive(vibration_result_queue, &vibration_result, portMAX_DELAY);
+
+        // Receive temperature result
+        xQueueReceive(temperature_result_queue, &temperature_result, portMAX_DELAY);
+
+        // Synchronize both sensor results
+        while (vibration_result.cycle_id != temperature_result.cycle_id)
+        {
+            if (vibration_result.cycle_id < temperature_result.cycle_id)
+            {
+                xQueueReceive(vibration_result_queue, &vibration_result, portMAX_DELAY);
+            }
+            else
+            {
+                xQueueReceive(temperature_result_queue, &temperature_result, portMAX_DELAY);
+            }
+        }
+
+        // Update synchronized cycle ID
+        monitor_cycle_id = vibration_result.cycle_id;
+
+        // Determine overall machine health
+        machine_status = Machine_Classify(vibration_result.status, temperature_result.status);
+
+        // Update machine health LEDs
+        Machine_UpdateLED(machine_status);
+    }
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -315,7 +478,7 @@ int main(void)
   /* USER CODE BEGIN 1 */
   /* USER CODE END 1 */
 
-  /* MCU Configuration--------------------------------------------------------*/
+  /* MCU Configuration-------------------------------------------------------- */
 
   /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
   HAL_Init();
@@ -357,25 +520,33 @@ int main(void)
   /* USER CODE BEGIN RTOS_QUEUES */
 
   // creating two sample buffer for vibration acquiring and processing task
-  free_sample_Buffer = xQueueCreate(VIBRATION_BUFFER_COUNT, sizeof(uint8_t));
-  ready_sample_Buffer = xQueueCreate(VIBRATION_BUFFER_COUNT, sizeof(uint8_t));
-
+  free_buffer_index_queue = xQueueCreate(VIBRATION_BUFFER_COUNT, sizeof(uint8_t));
+  ready_buffer_index_queue = xQueueCreate(VIBRATION_BUFFER_COUNT, sizeof(uint8_t));
+  // creating the queue for synchronization between vibration task and temperature task
   temperature_trigger_queue = xQueueCreate(VIBRATION_BUFFER_COUNT, sizeof(VibrationBufferInfo_t));
+  // creating the queue for storing the vibration and temperature data
+  vibration_result_queue = xQueueCreate(SENSOR_RESULT_QUEUE_LENGTH, sizeof(VibrationData_t));
+  temperature_result_queue = xQueueCreate(SENSOR_RESULT_QUEUE_LENGTH, sizeof(TemperatureData_t));
 
   if (temperature_trigger_queue == NULL)
   {
       Error_Handler();
   }
 
-  if((free_sample_Buffer == NULL) || (ready_sample_Buffer == NULL))
+  if((free_buffer_index_queue == NULL) || (ready_buffer_index_queue == NULL))
   {
 	  Error_Handler();
+  }
+
+  if ((vibration_result_queue == NULL) || (temperature_result_queue == NULL))
+  {
+      Error_Handler();
   }
 
   // Initial make both buffers available
   for(uint8_t index = 0; index < VIBRATION_BUFFER_COUNT; index++)
   {
-	  if(xQueueSend(free_sample_Buffer, &index, 0) != pdPASS)
+	  if(xQueueSend(free_buffer_index_queue, &index, 0) != pdPASS)
 	  {
 		  Error_Handler();
 	  }
@@ -385,6 +556,7 @@ int main(void)
   BaseType_t temp_val;
   BaseType_t vib_acq_val;
   BaseType_t vib_proc_val;
+  BaseType_t mach_health_status;
   /* Create the thread(s) */
   /* creation of defaultTask */
   defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
@@ -400,6 +572,10 @@ int main(void)
   // Creation of RMS value calculation task for vibration
   vib_proc_val = xTaskCreate(VibrationProcTask, "VibrationProcTask", 256, NULL, 3, &vibrationProcTaskHandle);
   configASSERT(vib_proc_val == pdPASS);
+
+  // Combined health monitoring task for end user notifications
+  mach_health_status =  xTaskCreate(SystemMonitorTask, "SystemMonitorTask", 256, NULL, 2, &systemMonitorTaskHandle);
+  configASSERT(mach_health_status == pdPASS);
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
   /* USER CODE END RTOS_THREADS */

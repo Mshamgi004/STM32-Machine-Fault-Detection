@@ -23,6 +23,7 @@
 #define LIS3DSH_ZYXDA                (1 << 3)                  // Setting 3rd bit to 1 to enable ZYXDA (gives 0x08)
 
 #define LIS3DSH_SENSITIVITY_2G       0.00006f                  // Configured for a full-scale measurement range of +-2g.
+#define LIS3DSH_ZYXOR  			     0x80U                     // data overrun delay
 
 // Structure to hold XYZ acceleration values
 typedef struct

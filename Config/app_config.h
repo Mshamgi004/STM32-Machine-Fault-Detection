@@ -16,4 +16,7 @@
 #define TEMPERATURE_ABNORMAL_THRESHOLD  35.0f    // Temperature threshold set for abnormal condition
 #define TEMPERATURE_CRITICAL_THRESHOLD  50.0f    // Temperature threshold set for abnormal condition
 
+#define SENSOR_RESULT_QUEUE_LENGTH    	2U
+#define SENSOR_RESULT_TIMEOUT_MS    	1500U
+
 #endif

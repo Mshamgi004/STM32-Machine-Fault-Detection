@@ -7,7 +7,7 @@
 /* Vibration thresholds */
 #define VIBRATION_ABNORMAL_THRESHOLD    0.1f
 #define VIBRATION_CRITICAL_THRESHOLD    0.8f
-#define VIBRATION_BUFFER_COUNT          2U
+#define VIBRATION_BUFFER_COUNT          2
 
 /* Vibration classification */
 typedef enum
@@ -22,6 +22,7 @@ typedef struct
 {
     uint32_t cycle_id;
     uint32_t timestamp_ms;
+    uint32_t acquisition_duration_ms;
     float rms_g;
     VibrationStatus_t status;
 } VibrationData_t;

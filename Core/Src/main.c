@@ -29,6 +29,7 @@
 #include "ntc.h"
 #include "machine_health.h"
 #include "app_config.h"
+#include "timers.h"
 // #include "bsp_gpio.h"
 // #include "bsp_spi.h"
 
@@ -44,6 +45,7 @@ typedef struct
 {
     uint32_t cycle_id;
     uint32_t timestamp_ms;
+    uint32_t acquisition_duration_ms;
 } VibrationBufferInfo_t;
 
 uint32_t acquisition_cycle_id = 0U;
@@ -64,6 +66,7 @@ AccelSampleVal_t accel_samples[VIBRATION_BUFFER_COUNT][NUM_SAMPLES];
 VibrationStatus_t vibration_status;
 TemperatureStatus_t temperature_status;
 MachineStatus_t machine_status = MACHINE_NORMAL;
+TimerHandle_t system_heartbeat_timer = NULL;
 
 volatile uint8_t status_reg_value = 0;
 volatile uint8_t acquisition_error = 0;
@@ -196,12 +199,10 @@ void TemperatureTask(void *arg)
 			temperature_result.status = temperature_status;
 
 			temperature_end_tick = HAL_GetTick();
-
 			temperature_processing_time_ms = temperature_end_tick - temperature_start_tick;
-
 			acq_to_temp_gap_ms = temperature_start_tick - acquisition_end_tick;
 
-            // Publish temperature result */
+            // Publish temperature result
             if (xQueueSend(temperature_result_queue, &temperature_result, 0) != pdPASS)
             {
                 Error_Handler();
@@ -326,12 +327,14 @@ void VibrationAcqTask(void *arg)
 			  capture_count++;
 
 			  vib_buffer_info[acq_buffer_index].timestamp_ms = acquisition_end_tick;
+			  vib_buffer_info[acq_buffer_index].acquisition_duration_ms = acquisition_time_ms;
 
+			  // Transfer ownership of queue index to temperature task
 			  if (xQueueSend(temperature_trigger_queue, &vib_buffer_info[acq_buffer_index], 0) != pdPASS)
 			  {
 			      Error_Handler();
 			  }
-              // Transfer ownership to processing task
+              // Transfer ownership of queue index to processing task
               if (xQueueSend(ready_buffer_index_queue, &acq_buffer_index, 0) != pdPASS)
               {
                   Error_Handler();
@@ -392,7 +395,6 @@ void VibrationProcTask(void *arg)
 			}
 
 			processing_cycle_id = vib_buffer_info[proc_buffer_index].cycle_id;
-
 			processing_capture_timestamp = vib_buffer_info[proc_buffer_index].timestamp_ms;
 
 			processing_start_tick = HAL_GetTick();
@@ -407,6 +409,7 @@ void VibrationProcTask(void *arg)
 				vibration_status = Vibration_Classify(rms_3d_g);
 				vibration_result.cycle_id = processing_cycle_id;
 				vibration_result.timestamp_ms = processing_capture_timestamp;
+			    vibration_result.acquisition_duration_ms = vib_buffer_info[proc_buffer_index].acquisition_duration_ms;
 				vibration_result.rms_g = rms_3d_g;
 				vibration_result.status = vibration_status;
 			}
@@ -464,7 +467,23 @@ void SystemMonitorTask(void *arg)
 
         // Update machine health LEDs
         Machine_UpdateLED(machine_status);
+
+        // Generate heart-beat for successful acquisition for every sample aquired as per the data
+        if (vibration_result.acquisition_duration_ms <= ACQUISITION_DEADLINE_MS)
+		{
+			HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET);
+			if (xTimerReset(system_heartbeat_timer, 0) != pdPASS)
+			{
+				HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_RESET);
+			}
+		}
     }
+}
+
+void Heartbeat_TimerCallback(TimerHandle_t xTimer)
+{
+    (void)xTimer;
+    HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_RESET);
 }
 
 /* USER CODE END 0 */
@@ -515,6 +534,12 @@ int main(void)
 
   /* USER CODE BEGIN RTOS_TIMERS */
   /* start timers, add new ones, ... */
+  system_heartbeat_timer = xTimerCreate("HeartbeatTimer", pdMS_TO_TICKS(HEARTBEAT_PULSE_MS), pdFALSE, NULL, Heartbeat_TimerCallback);
+
+  if (system_heartbeat_timer == NULL)
+  {
+      Error_Handler();
+  }
   /* USER CODE END RTOS_TIMERS */
 
   /* USER CODE BEGIN RTOS_QUEUES */
@@ -524,7 +549,7 @@ int main(void)
   ready_buffer_index_queue = xQueueCreate(VIBRATION_BUFFER_COUNT, sizeof(uint8_t));
   // creating the queue for synchronization between vibration task and temperature task
   temperature_trigger_queue = xQueueCreate(VIBRATION_BUFFER_COUNT, sizeof(VibrationBufferInfo_t));
-  // creating the queue for storing the vibration and temperature data
+  // creating the queue for sharing the temperature and vibration data
   vibration_result_queue = xQueueCreate(SENSOR_RESULT_QUEUE_LENGTH, sizeof(VibrationData_t));
   temperature_result_queue = xQueueCreate(SENSOR_RESULT_QUEUE_LENGTH, sizeof(TemperatureData_t));
 
@@ -594,7 +619,6 @@ int main(void)
   while (1)
   {
     /* USER CODE END WHILE */
-
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */

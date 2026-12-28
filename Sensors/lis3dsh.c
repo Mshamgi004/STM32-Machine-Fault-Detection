@@ -49,11 +49,11 @@ void LIS3DSH_WriteRegister(uint8_t reg, uint8_t data)
     uint8_t spi_txData[2];
 
     spi_txData[0] = (uint8_t)(reg & 0x7F);                         // spi_tx data output = 0x20  (0x20 & 0x7F) (0x7f used for write operation)
-    spi_txData[1] = data;                               // data = 0x7F (LIS3DSH_CTRL_REG4_VALUE)
+    spi_txData[1] = data;                               		   // data = 0x7F (LIS3DSH_CTRL_REG4_VALUE)
 
     HAL_GPIO_WritePin(LIS3DSH_CS_GPIO_Port, LIS3DSH_CS_Pin, GPIO_PIN_RESET);    // set PE3 pin to LOW
 
-    HAL_SPI_Transmit(&hspi1, spi_txData, 2, HAL_MAX_DELAY);     // spi_txData = [0x20, 0x7F] ; 0x20 command_byte , 0x7F data_byte
+    HAL_SPI_Transmit(&hspi1, spi_txData, 2, HAL_MAX_DELAY);     				// spi_txData = [0x20, 0x7F] ; 0x20 command_byte , 0x7F data_byte
 
     HAL_GPIO_WritePin(LIS3DSH_CS_GPIO_Port, LIS3DSH_CS_Pin, GPIO_PIN_SET);      // set PE3 pin to HIGH
 }

@@ -1,15 +1,21 @@
 #ifndef APP_CONFIG_H
 #define APP_CONFIG_H
 
-/* Vibration acquisition configuration */
 
+typedef struct
+{
+    uint8_t hours;
+    uint8_t minutes;
+    uint8_t seconds;
+    uint8_t date;
+    uint8_t month;
+    uint8_t year;
+} RTC_Timestamp_t;
+
+
+/* Vibration acquisition configuration */
 #define NUM_SAMPLES                     400U     // ODR selection for sampling rate
 #define LIS3DSH_DATA_READY_TIMEOUT      100U     // wait time for each sample being ready
-
-/* Vibration thresholds (g) */
-
-#define VIBRATION_ABNORMAL_THRESHOLD    0.1f     // Vibration threshold set for abnormal condition
-#define VIBRATION_CRITICAL_THRESHOLD    0.8f     // Vibration threshold set for critical condition
 
 /* Temperature thresholds (Celsius) */
 
@@ -18,7 +24,13 @@
 
 #define SENSOR_RESULT_QUEUE_LENGTH    	2        // Length of queue to share the combined data
 
-#define HEARTBEAT_PULSE_MS         		100
-#define ACQUISITION_DEADLINE_MS    		1000
+#define HEARTBEAT_PULSE_MS         		100      // Heartbeat LED ON duration
+#define ACQUISITION_DEADLINE_MS    		1000     // Maximum acceptable time to collect 400 samples
 
+#define RTC_INIT_MAGIC  				0x32F4
+
+#define LOGGER_QUEUE_LENGTH    			5
+
+#define LOGGER_TX_BUFFER_SIZE    		128
+#define LOGGER_UART_TIMEOUT_MS   		100
 #endif

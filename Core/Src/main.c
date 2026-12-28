@@ -17,6 +17,7 @@
   */
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
+#include <stdio.h>
 #include "main.h"
 #include <math.h>
 #include "cmsis_os.h"
@@ -41,16 +42,30 @@
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
 /* USER CODE BEGIN PV */
+
 typedef struct
 {
     uint32_t cycle_id;
     uint32_t timestamp_ms;
     uint32_t acquisition_duration_ms;
+    RTC_Timestamp_t rtc_timestamp;
 } VibrationBufferInfo_t;
 
-uint32_t acquisition_cycle_id = 0U;
+typedef struct
+{
+    uint32_t cycle_id;
+    RTC_Timestamp_t rtc_timestamp;
+    float velocity_rms_mmps;
+    float temperature_c;
+} LoggerData_t;
 
+uint32_t acquisition_cycle_id = 0;
 VibrationBufferInfo_t vib_buffer_info[VIBRATION_BUFFER_COUNT];
+/* USER CODE END PTD */
+
+/* Private define ------------------------------------------------------------*/
+/* USER CODE BEGIN PD */
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -60,8 +75,10 @@ VibrationBufferInfo_t vib_buffer_info[VIBRATION_BUFFER_COUNT];
 
 /* Private variables ---------------------------------------------------------*/
 SPI_HandleTypeDef hspi1;
-// UART_HandleTypeDef huart2;
+UART_HandleTypeDef huart2;
 ADC_HandleTypeDef hadc1;
+IWDG_HandleTypeDef hiwdg;
+RTC_HandleTypeDef hrtc;
 AccelSampleVal_t accel_samples[VIBRATION_BUFFER_COUNT][NUM_SAMPLES];
 VibrationStatus_t vibration_status;
 TemperatureStatus_t temperature_status;
@@ -115,12 +132,14 @@ TaskHandle_t temperatureTaskHandle = NULL;
 TaskHandle_t vibrationAcqTaskHandle = NULL;
 TaskHandle_t vibrationProcTaskHandle = NULL;
 TaskHandle_t systemMonitorTaskHandle = NULL;
+TaskHandle_t systemloggerTaskHandle = NULL;
 
 QueueHandle_t free_buffer_index_queue = NULL;
 QueueHandle_t ready_buffer_index_queue = NULL;
 QueueHandle_t temperature_trigger_queue;
 QueueHandle_t vibration_result_queue = NULL;
 QueueHandle_t temperature_result_queue = NULL;
+QueueHandle_t logger_queue = NULL;
 
 volatile uint32_t processing_cycle_id;
 volatile uint32_t processing_capture_timestamp;
@@ -139,6 +158,30 @@ volatile uint32_t monitor_cycle_id = 0U;
 
 volatile uint32_t sensor_wait_count[VIBRATION_BUFFER_COUNT] = {0U};
 
+volatile uint32_t temperature_period_ms = 0U;
+
+
+volatile uint8_t watchdog_test_flag = 0U;
+volatile uint8_t watchdog_reset_detected = 0U;
+
+volatile uint32_t watchdog_refresh_count = 0U;
+volatile uint32_t watchdog_refresh_tick = 0U;
+volatile uint32_t watchdog_refresh_interval_ms = 0U;
+
+volatile uint32_t rtc_backup_value = 0U;
+
+volatile uint32_t logger_received_count = 0U;
+volatile uint32_t logger_cycle_id = 0U;
+volatile uint32_t logger_sent_count = 0U;
+volatile uint32_t logger_dropped_count = 0U;
+volatile uint32_t logger_tx_count = 0U;
+volatile uint32_t logger_tx_error_count = 0U;
+volatile uint32_t logger_format_error_count = 0U;
+
+
+// Structures to store the calendar values read from the RTC hardware.
+//RTC_TimeTypeDef rtc_time = {0};
+//RTC_DateTypeDef rtc_date = {0};
 
 /* Definitions for defaultTask */
 osThreadId_t defaultTaskHandle;
@@ -147,28 +190,26 @@ const osThreadAttr_t defaultTask_attributes = {
   .stack_size = 128 * 4,
   .priority = (osPriority_t) osPriorityNormal,
 };
-/* USER CODE BEGIN PV */
+/* USER CODE END PD */
 
-/* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_SPI1_Init(void);
-// static void MX_USART2_UART_Init(void);
+static void MX_USART2_UART_Init(void);
 static void MX_ADC1_Init(void);
+static void MX_IWDG_Init(void);
+static void MX_RTC_Init(void);
+void RTC_ReadCalendar(RTC_Timestamp_t *timestamp);
 void StartDefaultTask(void *argument);
-void TemperatureTask(void *arg);
-void VibrationAcqTask(void *arg);
-void VibrationProcTask(void *arg);
-void SystemMonitorTask(void *arg);
 
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
-///* Private user code ---------------------------------------------------------*/
-///* USER CODE BEGIN 0 */
+/* Private user code ---------------------------------------------------------*/
+/* USER CODE BEGIN 0 */
 void TemperatureTask(void *arg)
 {
 	// TickType_t lastWakeTime = xTaskGetTickCount();    // schedule the next execution based on fixed time
@@ -181,6 +222,7 @@ void TemperatureTask(void *arg)
 		{
 			temperature_start_tick = HAL_GetTick();
 
+			// Debug variables
 			temperature_cycle_id = vib_trigger_info.cycle_id;
 			temperature_trigger_timestamp  = vib_trigger_info.timestamp_ms;
 			acq_to_temp_gap_ms = temperature_start_tick - temperature_trigger_timestamp;
@@ -217,15 +259,13 @@ void VibrationAcqTask(void *arg)
 {
 	uint8_t acq_buffer_index = 0;    // store buffer indices sent from the queue
 	uint32_t previous_start_tick = 0; // debug variable to store the previous acquisition period
-	// TickType_t last_wake_time = xTaskGetTickCount(); // get current FreeRTOS tick count
-
-	uint32_t sampling_start_tick = HAL_GetTick();
+	uint32_t sampling_start_tick = HAL_GetTick();  // debug variable to start tick
 	uint32_t previous_sample_total = 0;
 
 
 	while(1)
 	{
-	  if(xQueueReceive(free_buffer_index_queue, &acq_buffer_index, portMAX_DELAY) == pdPASS)
+	  if(xQueueReceive(free_buffer_index_queue, &acq_buffer_index, portMAX_DELAY) == pdPASS)       // receive the index value from queue to start processing
 	  {
 		  // Assign cycle ID
 		  acquisition_cycle_id++;
@@ -273,7 +313,7 @@ void VibrationAcqTask(void *arg)
 			  {
 				  break;
 			  }
-
+			  // debug condition
 			  if ((status_reg_value & LIS3DSH_ZYXOR) != 0U)
 			  {
 			      in_window_overrun_count++;
@@ -283,14 +323,6 @@ void VibrationAcqTask(void *arg)
 			  sample_count++;
 			  total_samples_acquired++;
 
-//			  sampling_elapsed_ms = HAL_GetTick() - sampling_start_tick;
-//
-//			  if (sampling_elapsed_ms >= 1000U)
-//			  {
-//				  samples_per_second = total_samples_acquired - previous_sample_total;
-//			      previous_sample_total = total_samples_acquired;
-//			      sampling_start_tick = HAL_GetTick();
-//			  }
 			  uint32_t current_tick = HAL_GetTick();
 
 			  sampling_elapsed_ms = current_tick - sampling_start_tick;
@@ -328,8 +360,9 @@ void VibrationAcqTask(void *arg)
 
 			  vib_buffer_info[acq_buffer_index].timestamp_ms = acquisition_end_tick;
 			  vib_buffer_info[acq_buffer_index].acquisition_duration_ms = acquisition_time_ms;
+			  RTC_ReadCalendar(&vib_buffer_info[acq_buffer_index].rtc_timestamp);
 
-			  // Transfer ownership of queue index to temperature task
+			  // Transfer ownership of queue index to temperature task for synchronization
 			  if (xQueueSend(temperature_trigger_queue, &vib_buffer_info[acq_buffer_index], 0) != pdPASS)
 			  {
 			      Error_Handler();
@@ -348,33 +381,6 @@ void VibrationAcqTask(void *arg)
 				 Error_Handler();
 			  }
 		  }
-
-		  // Measure the gap after acquisition completion
-		  inter_cycle_gap_ms_1 = HAL_GetTick() - acquisition_end_tick;
-
-		  // Check accelerometer STATUS register
-		  inter_cycle_status_reg_1 = LIS3DSH_ReadRegister(LIS3DSH_STATUS_REG);
-
-		  // Check for data overrun
-		  if ((inter_cycle_status_reg_1 & LIS3DSH_ZYXOR) != 0U)
-		  {
-		      inter_cycle_overrun_count_1++;
-		  }
-
-		  //vTaskDelay(pdMS_TO_TICKS(100));
-		  // vTaskDelayUntil(&last_wake_time, pdMS_TO_TICKS(1000));
-
-		  // Measure the gap after acquisition completion
-		  inter_cycle_gap_ms_2 = HAL_GetTick() - acquisition_end_tick;
-
-		  // Check accelerometer STATUS register
-		  inter_cycle_status_reg_2 = LIS3DSH_ReadRegister(LIS3DSH_STATUS_REG);
-
-		  // Check for data overrun
-		  if ((inter_cycle_status_reg_2 & LIS3DSH_ZYXOR) != 0U)
-		  {
-		      inter_cycle_overrun_count_2++;
-		  }
 	   }
 	}
 }
@@ -383,7 +389,7 @@ void VibrationAcqTask(void *arg)
 void VibrationProcTask(void *arg)
 {
 	uint8_t proc_buffer_index = 0;    // store buffer indices
-	VibrationData_t vibration_result;
+	VibrationData_t vibration_result;  // store vibration data result
 
 	while(1)
 	{
@@ -398,20 +404,21 @@ void VibrationProcTask(void *arg)
 			processing_capture_timestamp = vib_buffer_info[proc_buffer_index].timestamp_ms;
 
 			processing_start_tick = HAL_GetTick();
-//			acq_to_proc_gap_ms = processing_start_tick - acquisition_end_tick;
 			acq_to_proc_gap_ms = processing_start_tick - processing_capture_timestamp;
 
-			rms_3d_g = Vibration_CalculateRMS(accel_samples[proc_buffer_index]);
+			// rms_3d_g = Vibration_CalculateRMS(accel_samples[proc_buffer_index]);
+			velocity_rms_max_mmps = Vibration_CalculateVelocityRMS(accel_samples[proc_buffer_index]);
 
 			// Classify vibration
-			if (rms_3d_g >= 0.0f)
+			if (velocity_rms_max_mmps >= 0.0f)
 			{
-				vibration_status = Vibration_Classify(rms_3d_g);
-				vibration_result.cycle_id = processing_cycle_id;
-				vibration_result.timestamp_ms = processing_capture_timestamp;
+			    vibration_status = Vibration_Classify(velocity_rms_max_mmps);
+			    vibration_result.velocity_rms_mmps = velocity_rms_max_mmps;
+			    vibration_result.cycle_id = processing_cycle_id;
+			    vibration_result.timestamp_ms = processing_capture_timestamp;
 			    vibration_result.acquisition_duration_ms = vib_buffer_info[proc_buffer_index].acquisition_duration_ms;
-				vibration_result.rms_g = rms_3d_g;
-				vibration_result.status = vibration_status;
+			    vibration_result.rtc_timestamp = vib_buffer_info[proc_buffer_index].rtc_timestamp;
+			    vibration_result.status = vibration_status;
 			}
 			processing_end_tick = HAL_GetTick();
 			processing_time_ms = processing_end_tick - processing_start_tick;   // put for debug purpose to calculate the max time . Currently it is 5 ms.
@@ -422,7 +429,7 @@ void VibrationProcTask(void *arg)
 			}
 
 			// Publish valid vibration result
-			if (rms_3d_g >= 0.0f)
+			if (velocity_rms_max_mmps >= 0.0f)
 			{
 				if (xQueueSend(vibration_result_queue, &vibration_result, 0) != pdPASS)
 				{
@@ -437,6 +444,7 @@ void SystemMonitorTask(void *arg)
 {
     VibrationData_t vibration_result;
     TemperatureData_t temperature_result;
+    LoggerData_t logger_data;
 
     while (1)
     {
@@ -455,12 +463,25 @@ void SystemMonitorTask(void *arg)
             }
             else
             {
-                xQueueReceive(temperature_result_queue, &temperature_result, portMAX_DELAY);
+            	xQueueReceive(temperature_result_queue, &temperature_result, portMAX_DELAY);
             }
         }
 
         // Update synchronized cycle ID
         monitor_cycle_id = vibration_result.cycle_id;
+
+//        // Read RTC calendar
+//        RTC_ReadCalendar();
+
+//        uint8_t uart_message[] = "UART transmission successful\r\n";
+//
+//        if (HAL_UART_Transmit(&huart2,
+//                              uart_message,
+//                              sizeof(uart_message) - 1,
+//                              100U) != HAL_OK)
+//        {
+//            Error_Handler();
+//        }
 
         // Determine overall machine health
         machine_status = Machine_Classify(vibration_result.status, temperature_result.status);
@@ -468,7 +489,23 @@ void SystemMonitorTask(void *arg)
         // Update machine health LEDs
         Machine_UpdateLED(machine_status);
 
-        // Generate heart-beat for successful acquisition for every sample aquired as per the data
+        // Prepare synchronized sensor data for logging
+        logger_data.cycle_id = vibration_result.cycle_id;
+        logger_data.rtc_timestamp = vibration_result.rtc_timestamp;
+        logger_data.velocity_rms_mmps = vibration_result.velocity_rms_mmps;
+        logger_data.temperature_c = temperature_result.temperature_c;
+
+        // Publish synchronized data to LoggerTask
+        if (xQueueSend(logger_queue, &logger_data, 0) == pdPASS)
+        {
+            logger_sent_count++;
+        }
+        else
+        {
+            logger_dropped_count++;
+        }
+
+        // Generate heart-beat for successful acquisition for every sample acquired as per the data
         if (vibration_result.acquisition_duration_ms <= ACQUISITION_DEADLINE_MS)
 		{
 			HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_SET);
@@ -477,6 +514,68 @@ void SystemMonitorTask(void *arg)
 				HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_RESET);
 			}
 		}
+
+        // Refresh watch-dog after successful monitoring cycle
+        if (watchdog_test_flag == 0U)
+        {
+        	// IWDG counter reload for next cycle
+            if (HAL_IWDG_Refresh(&hiwdg) == HAL_OK)
+            {
+                uint32_t current_tick = HAL_GetTick();
+                if (watchdog_refresh_count > 0U)
+                {
+                    watchdog_refresh_interval_ms = current_tick - watchdog_refresh_tick;
+                }
+                watchdog_refresh_tick = current_tick;
+                watchdog_refresh_count++;
+            }
+            else
+            {
+            	Error_Handler();
+            }
+        }
+    }
+}
+
+void SystemLoggerTask(void *arg)
+{
+	LoggerData_t logger_data;
+	char tx_buffer[LOGGER_TX_BUFFER_SIZE];
+	int tx_length;
+
+    while (1)
+    {
+        if (xQueueReceive(logger_queue, &logger_data, portMAX_DELAY) == pdPASS)
+        {
+            logger_received_count++;
+            logger_cycle_id = logger_data.cycle_id;
+
+            tx_length = snprintf(tx_buffer, sizeof(tx_buffer), "%04u-%02u-%02u %02u:%02u:%02u,%.2f,%.2f\r\n",
+				2000U + (unsigned int)logger_data.rtc_timestamp.year,
+				(unsigned int)logger_data.rtc_timestamp.month,
+				(unsigned int)logger_data.rtc_timestamp.date,
+				(unsigned int)logger_data.rtc_timestamp.hours,
+				(unsigned int)logger_data.rtc_timestamp.minutes,
+				(unsigned int)logger_data.rtc_timestamp.seconds,
+				logger_data.velocity_rms_mmps,
+				logger_data.temperature_c);
+
+			if ((tx_length > 0) && ((size_t)tx_length < sizeof(tx_buffer)))
+			{
+				if (HAL_UART_Transmit(&huart2, (uint8_t *)tx_buffer, (uint16_t)tx_length, LOGGER_UART_TIMEOUT_MS) == HAL_OK)
+				{
+					logger_tx_count++;
+				}
+				else
+				{
+					logger_tx_error_count++;
+				}
+			}
+			else
+			{
+				logger_format_error_count++;
+			}
+        }
     }
 }
 
@@ -484,6 +583,35 @@ void Heartbeat_TimerCallback(TimerHandle_t xTimer)
 {
     (void)xTimer;
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_12, GPIO_PIN_RESET);
+}
+
+
+void RTC_ReadCalendar(RTC_Timestamp_t *timestamp)
+{
+    RTC_TimeTypeDef rtc_time = {0};
+    RTC_DateTypeDef rtc_date = {0};
+
+    if (timestamp == NULL)
+    {
+        Error_Handler();
+    }
+
+    if (HAL_RTC_GetTime(&hrtc, &rtc_time, RTC_FORMAT_BIN) != HAL_OK)
+    {
+        Error_Handler();
+    }
+
+    if (HAL_RTC_GetDate(&hrtc, &rtc_date, RTC_FORMAT_BIN) != HAL_OK)
+    {
+        Error_Handler();
+    }
+
+    timestamp->hours   = rtc_time.Hours;
+    timestamp->minutes = rtc_time.Minutes;
+    timestamp->seconds = rtc_time.Seconds;
+    timestamp->date    = rtc_date.Date;
+    timestamp->month   = rtc_date.Month;
+    timestamp->year    = rtc_date.Year;
 }
 
 /* USER CODE END 0 */
@@ -494,15 +622,23 @@ void Heartbeat_TimerCallback(TimerHandle_t xTimer)
   */
 int main(void)
 {
+
   /* USER CODE BEGIN 1 */
   /* USER CODE END 1 */
 
-  /* MCU Configuration-------------------------------------------------------- */
+  /* MCU Configuration--------------------------------------------------------*/
 
   /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
   HAL_Init();
-  /* USER CODE BEGIN Init */
 
+  /* USER CODE BEGIN Init */
+  // Check whether the previous reset was caused by IWDG
+  if (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST) != RESET)
+  {
+      watchdog_reset_detected = 1U;
+  }
+  // Clear reset flags after recording the reset reason
+  __HAL_RCC_CLEAR_RESET_FLAGS();
   /* USER CODE END Init */
 
   /* Configure the system clock */
@@ -515,8 +651,10 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_SPI1_Init();
-  // MX_USART2_UART_Init();
+  MX_USART2_UART_Init();
   MX_ADC1_Init();
+  MX_IWDG_Init();
+  MX_RTC_Init();
   /* USER CODE BEGIN 2 */
   LIS3DSH_Init();
   /* USER CODE END 2 */
@@ -535,7 +673,6 @@ int main(void)
   /* USER CODE BEGIN RTOS_TIMERS */
   /* start timers, add new ones, ... */
   system_heartbeat_timer = xTimerCreate("HeartbeatTimer", pdMS_TO_TICKS(HEARTBEAT_PULSE_MS), pdFALSE, NULL, Heartbeat_TimerCallback);
-
   if (system_heartbeat_timer == NULL)
   {
       Error_Handler();
@@ -543,27 +680,33 @@ int main(void)
   /* USER CODE END RTOS_TIMERS */
 
   /* USER CODE BEGIN RTOS_QUEUES */
-
-  // creating two sample buffer for vibration acquiring and processing task
+  // creating two sample buffer to process index for vibration acquiring and processing task
   free_buffer_index_queue = xQueueCreate(VIBRATION_BUFFER_COUNT, sizeof(uint8_t));
   ready_buffer_index_queue = xQueueCreate(VIBRATION_BUFFER_COUNT, sizeof(uint8_t));
   // creating the queue for synchronization between vibration task and temperature task
   temperature_trigger_queue = xQueueCreate(VIBRATION_BUFFER_COUNT, sizeof(VibrationBufferInfo_t));
-  // creating the queue for sharing the temperature and vibration data
+  // creating the queue for sending final calculated temperature and vibration data
   vibration_result_queue = xQueueCreate(SENSOR_RESULT_QUEUE_LENGTH, sizeof(VibrationData_t));
   temperature_result_queue = xQueueCreate(SENSOR_RESULT_QUEUE_LENGTH, sizeof(TemperatureData_t));
 
-  if (temperature_trigger_queue == NULL)
-  {
-      Error_Handler();
-  }
+  logger_queue = xQueueCreate(LOGGER_QUEUE_LENGTH, sizeof(LoggerData_t));
 
   if((free_buffer_index_queue == NULL) || (ready_buffer_index_queue == NULL))
   {
 	  Error_Handler();
   }
 
-  if ((vibration_result_queue == NULL) || (temperature_result_queue == NULL))
+  if (temperature_trigger_queue == NULL)
+  {
+	  Error_Handler();
+  }
+
+  if ((vibration_result_queue == NULL || temperature_result_queue == NULL))
+  {
+      Error_Handler();
+  }
+
+  if (logger_queue == NULL)
   {
       Error_Handler();
   }
@@ -578,19 +721,22 @@ int main(void)
   }
 
   /* USER CODE END RTOS_QUEUES */
+
+  /* Create the thread(s) */
+  /* creation of defaultTask */
+  defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
+
   BaseType_t temp_val;
   BaseType_t vib_acq_val;
   BaseType_t vib_proc_val;
   BaseType_t mach_health_status;
-  /* Create the thread(s) */
-  /* creation of defaultTask */
-  defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
+  BaseType_t logger_task_status;
 
   // Creation of Temperature Task
   temp_val = xTaskCreate(TemperatureTask, "TemperatureTask", 256, NULL, 3, &temperatureTaskHandle);
   configASSERT(temp_val == pdPASS);
 
-  // Creation of ADC value acquisition task for vibration
+  // Creation of acquisition task for vibration
   vib_acq_val = xTaskCreate(VibrationAcqTask, "VibrationAcqTask", 256, NULL, 4, &vibrationAcqTaskHandle);
   configASSERT(vib_acq_val == pdPASS);
 
@@ -599,8 +745,13 @@ int main(void)
   configASSERT(vib_proc_val == pdPASS);
 
   // Combined health monitoring task for end user notifications
-  mach_health_status =  xTaskCreate(SystemMonitorTask, "SystemMonitorTask", 256, NULL, 2, &systemMonitorTaskHandle);
+  mach_health_status = xTaskCreate(SystemMonitorTask, "SystemMonitorTask", 256, NULL, 2, &systemMonitorTaskHandle);
   configASSERT(mach_health_status == pdPASS);
+
+  // Combined system logging task for data visualization
+  logger_task_status = xTaskCreate(SystemLoggerTask, "SystemLoggerTask", 512, NULL, 1, &systemloggerTaskHandle);
+  configASSERT(logger_task_status == pdPASS);
+
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
   /* USER CODE END RTOS_THREADS */
@@ -619,6 +770,7 @@ int main(void)
   while (1)
   {
     /* USER CODE END WHILE */
+
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
@@ -641,9 +793,10 @@ void SystemClock_Config(void)
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI|RCC_OSCILLATORTYPE_LSI;
   RCC_OscInitStruct.HSIState = RCC_HSI_ON;
   RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.LSIState = RCC_LSI_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_NONE;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
@@ -718,6 +871,103 @@ static void MX_ADC1_Init(void)
 }
 
 /**
+  * @brief IWDG Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_IWDG_Init(void)
+{
+
+  /* USER CODE BEGIN IWDG_Init 0 */
+
+  /* USER CODE END IWDG_Init 0 */
+
+  /* USER CODE BEGIN IWDG_Init 1 */
+
+  /* USER CODE END IWDG_Init 1 */
+  hiwdg.Instance = IWDG;
+  hiwdg.Init.Prescaler = IWDG_PRESCALER_64;
+  hiwdg.Init.Reload = 1499;
+  if (HAL_IWDG_Init(&hiwdg) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN IWDG_Init 2 */
+
+  /* USER CODE END IWDG_Init 2 */
+
+}
+
+/**
+  * @brief RTC Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_RTC_Init(void)
+{
+
+  /* USER CODE BEGIN RTC_Init 0 */
+
+  /* USER CODE END RTC_Init 0 */
+
+  RTC_TimeTypeDef sTime = {0};
+  RTC_DateTypeDef sDate = {0};
+
+  /* USER CODE BEGIN RTC_Init 1 */
+
+  /* USER CODE END RTC_Init 1 */
+
+  /** Initialize RTC Only
+  */
+  hrtc.Instance = RTC;
+  hrtc.Init.HourFormat = RTC_HOURFORMAT_24;
+  hrtc.Init.AsynchPrediv = 127;
+  hrtc.Init.SynchPrediv = 249;
+  hrtc.Init.OutPut = RTC_OUTPUT_DISABLE;
+  hrtc.Init.OutPutPolarity = RTC_OUTPUT_POLARITY_HIGH;
+  hrtc.Init.OutPutType = RTC_OUTPUT_TYPE_OPENDRAIN;
+  if (HAL_RTC_Init(&hrtc) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /* USER CODE BEGIN Check_RTC_BKUP */
+  rtc_backup_value = HAL_RTCEx_BKUPRead(&hrtc, RTC_BKP_DR0);
+
+  if (rtc_backup_value == RTC_INIT_MAGIC)
+  {
+      return;
+  }
+  /* USER CODE END Check_RTC_BKUP */
+
+  /** Initialize RTC and set the Time and Date
+  */
+  sTime.Hours = 0x12;
+  sTime.Minutes = 0x3;
+  sTime.Seconds = 0x20;
+  sTime.DayLightSaving = RTC_DAYLIGHTSAVING_NONE;
+  sTime.StoreOperation = RTC_STOREOPERATION_RESET;
+  if (HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BCD) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sDate.WeekDay = RTC_WEEKDAY_MONDAY;
+  sDate.Month = RTC_MONTH_DECEMBER;
+  sDate.Date = 0x28;
+  sDate.Year = 0x26;
+
+  if (HAL_RTC_SetDate(&hrtc, &sDate, RTC_FORMAT_BCD) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN RTC_Init 2 */
+  HAL_PWR_EnableBkUpAccess();
+  HAL_RTCEx_BKUPWrite(&hrtc, RTC_BKP_DR0, RTC_INIT_MAGIC);
+  /* USER CODE END RTC_Init 2 */
+
+}
+
+/**
   * @brief SPI1 Initialization Function
   * @param None
   * @retval None
@@ -760,33 +1010,33 @@ static void MX_SPI1_Init(void)
   * @param None
   * @retval None
   */
-//static void MX_USART2_UART_Init(void)
-//{
-//
-//  /* USER CODE BEGIN USART2_Init 0 */
-//////
-//  /* USER CODE END USART2_Init 0 */
-//
-//  /* USER CODE BEGIN USART2_Init 1 */
-//////
-//  /* USER CODE END USART2_Init 1 */
-////  huart2.Instance = USART2;
-////  huart2.Init.BaudRate = 115200;
-////  huart2.Init.WordLength = UART_WORDLENGTH_8B;
-////  huart2.Init.StopBits = UART_STOPBITS_1;
-////  huart2.Init.Parity = UART_PARITY_NONE;
-////  huart2.Init.Mode = UART_MODE_TX_RX;
-////  huart2.Init.HwFlowCtl = UART_HWCONTROL_NONE;
-////  huart2.Init.OverSampling = UART_OVERSAMPLING_16;
-//  if (HAL_UART_Init(&huart2) != HAL_OK)
-//  {
-//    Error_Handler();
-//  }
-//  /* USER CODE BEGIN USART2_Init 2 */
-//////
-//  /* USER CODE END USART2_Init 2 */
-//
-//}
+static void MX_USART2_UART_Init(void)
+{
+
+  /* USER CODE BEGIN USART2_Init 0 */
+//////////
+  /* USER CODE END USART2_Init 0 */
+
+  /* USER CODE BEGIN USART2_Init 1 */
+//////////
+  /* USER CODE END USART2_Init 1 */
+  huart2.Instance = USART2;
+  huart2.Init.BaudRate = 115200;
+  huart2.Init.WordLength = UART_WORDLENGTH_8B;
+  huart2.Init.StopBits = UART_STOPBITS_1;
+  huart2.Init.Parity = UART_PARITY_NONE;
+  huart2.Init.Mode = UART_MODE_TX_RX;
+  huart2.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  huart2.Init.OverSampling = UART_OVERSAMPLING_16;
+  if (HAL_UART_Init(&huart2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN USART2_Init 2 */
+//////////
+  /* USER CODE END USART2_Init 2 */
+
+}
 
 /**
   * @brief GPIO Initialization Function

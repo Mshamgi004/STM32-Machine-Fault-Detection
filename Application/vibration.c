@@ -3,79 +3,72 @@
 #include "lis3dsh.h"
 #include "app_config.h"
 
-/* RMS variables */
+/* Velocity RMS variables */
+float velocity_rms_x_mmps = 0.0f;
+float velocity_rms_y_mmps = 0.0f;
+float velocity_rms_z_mmps = 0.0f;
+float velocity_rms_max_mmps = 0.0f;
 
-float rms_x_g = 0.0f;
-float rms_y_g = 0.0f;
-float rms_z_g = 0.0f;
-float rms_3d_g = 0.0f;
 
-
-// Calculate vibration RMS
-float Vibration_CalculateRMS(const AccelSampleVal_t *samples)
+/* Calculate velocity RMS for a single axis */
+float Vibration_CalculateVelocityRMS(const AccelSampleVal_t *samples)
 {
-    int32_t sum_x = 0;
-    int32_t sum_y = 0;
-    int32_t sum_z = 0;
+    float prev_acc[3] = {0};
+    float prev_filtered[3] = {0};
+    float velocity[3] = {0};
+    float sum[3] = {0};
+    float sum_sq[3] = {0};
+    float rms[3] = {0};
 
-    float avg_x = 0.0f;
-    float avg_y = 0.0f;
-    float avg_z = 0.0f;
+    const float dt = VIBRATION_SAMPLE_INTERVAL_SEC;
+    const float scale = LIS3DSH_SENSITIVITY_2G * GRAVITY_MPS2;
+    const float alpha = 1.0f / (1.0f + 2.0f * VIBRATION_PI * VELOCITY_HPF_CUTOFF_HZ * dt);
 
-    float sum_sq_x = 0.0f;
-    float sum_sq_y = 0.0f;
-    float sum_sq_z = 0.0f;
-
-    float rms_x_counts = 0.0f;
-    float rms_y_counts = 0.0f;
-    float rms_z_counts = 0.0f;
-
-    // Validate input parameter
     if (samples == NULL)
     {
         return -1.0f;
     }
 
-    // Calculate sum of X, Y and Z samples
-    for (uint32_t i = 0; i < NUM_SAMPLES; i++)
+    prev_acc[0] = samples[0].x_axis_val * scale;
+    prev_acc[1] = samples[0].y_axis_val * scale;
+    prev_acc[2] = samples[0].z_axis_val * scale;
+
+    for (uint32_t i = 1; i < NUM_SAMPLES; i++)
     {
-        sum_x = sum_x + samples[i].x_axis_val;
-        sum_y = sum_y + samples[i].y_axis_val;
-        sum_z = sum_z + samples[i].z_axis_val;
+        float acc[3] = {
+            samples[i].x_axis_val * scale,
+            samples[i].y_axis_val * scale,
+            samples[i].z_axis_val * scale
+        };
+
+        for (uint8_t axis = 0; axis < 3; axis++)
+        {
+            // High-pass filtering
+            float filtered = alpha * (prev_filtered[axis] + acc[axis] - prev_acc[axis]);
+            // Integrate acceleration to velocity
+            velocity[axis] += (prev_filtered[axis] + filtered) * 0.5f * dt;
+            sum[axis] += velocity[axis];
+            sum_sq[axis] += velocity[axis] * velocity[axis];
+            prev_acc[axis] = acc[axis];
+            prev_filtered[axis] = filtered;
+        }
     }
 
-    // Calculate mean of each axis
-    avg_x = (float)sum_x / NUM_SAMPLES;
-    avg_y = (float)sum_y / NUM_SAMPLES;
-    avg_z = (float)sum_z / NUM_SAMPLES;
-
-    // Calculate deviations from mean
-    for (uint32_t i = 0; i < NUM_SAMPLES; i++)
+    // Calculate velocity RMS without DC offset
+    for (uint8_t axis = 0; axis < 3; axis++)
     {
-        float x_deviation = (float)samples[i].x_axis_val - avg_x;
-        float y_deviation = (float)samples[i].y_axis_val - avg_y;
-        float z_deviation = (float)samples[i].z_axis_val - avg_z;
+        float mean = sum[axis] / NUM_SAMPLES;
+        float variance = (sum_sq[axis] / NUM_SAMPLES) - (mean * mean);
 
-        // Square the deviations
-        sum_sq_x = sum_sq_x + (x_deviation * x_deviation);
-        sum_sq_y = sum_sq_y + (y_deviation * y_deviation);
-        sum_sq_z = sum_sq_z + (z_deviation * z_deviation);
+        rms[axis] = sqrtf(fmaxf(variance, 0.0f)) * MPS_TO_MMPS;
     }
 
-    // Calculate the mean for RMS values of each x,y and z
-    rms_x_counts = sqrtf(sum_sq_x / NUM_SAMPLES);
-    rms_y_counts = sqrtf(sum_sq_y / NUM_SAMPLES);
-    rms_z_counts = sqrtf(sum_sq_z / NUM_SAMPLES);
+    velocity_rms_x_mmps = rms[0];
+    velocity_rms_y_mmps = rms[1];
+    velocity_rms_z_mmps = rms[2];
+    velocity_rms_max_mmps = fmaxf(rms[0], fmaxf(rms[1], rms[2]));
 
-    // Convert raw counts into g
-    rms_x_g = rms_x_counts * LIS3DSH_SENSITIVITY_2G;
-    rms_y_g = rms_y_counts * LIS3DSH_SENSITIVITY_2G;
-    rms_z_g = rms_z_counts * LIS3DSH_SENSITIVITY_2G;
-
-    // Calculate combined RMS
-    rms_3d_g = sqrtf((rms_x_g * rms_x_g) + (rms_y_g * rms_y_g) + (rms_z_g * rms_z_g));
-
-    return rms_3d_g;
+    return velocity_rms_max_mmps;
 }
 
 

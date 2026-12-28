@@ -6,6 +6,7 @@
 
 #define TEMPERATURE_ABNORMAL_THRESHOLD    35.0f
 #define TEMPERATURE_CRITICAL_THRESHOLD    50.0f
+#define TEMPERATURE_TASK_PERIOD_MS    	  1000U
 
 /* Temperature classification */
 

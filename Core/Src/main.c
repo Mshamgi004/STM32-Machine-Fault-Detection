@@ -543,6 +543,20 @@ void SystemLoggerTask(void *arg)
 	char tx_buffer[LOGGER_TX_BUFFER_SIZE];
 	int tx_length;
 
+	const char logger_header[] =
+	        "\r\n"
+	        "============================================================\r\n"
+	        "           MACHINE FAULT DETECTION SYSTEM\r\n"
+	        "============================================================\r\n"
+	        "TIMESTAMP            VELOCITY RMS (mm/s)    TEMPERATURE (C)\r\n"
+	        "------------------------------------------------------------\r\n";
+
+	// Transmit header once during task startup */
+	if (HAL_UART_Transmit(&huart2, (uint8_t *)logger_header, sizeof(logger_header) - 1U, LOGGER_UART_TIMEOUT_MS) != HAL_OK)
+	{
+		logger_tx_error_count++;
+	}
+
     while (1)
     {
         if (xQueueReceive(logger_queue, &logger_data, portMAX_DELAY) == pdPASS)
@@ -550,7 +564,8 @@ void SystemLoggerTask(void *arg)
             logger_received_count++;
             logger_cycle_id = logger_data.cycle_id;
 
-            tx_length = snprintf(tx_buffer, sizeof(tx_buffer), "%04u-%02u-%02u %02u:%02u:%02u,%.2f,%.2f\r\n",
+            // Format synchronized sensor measurements
+			tx_length = snprintf(tx_buffer, sizeof(tx_buffer), "%04u-%02u-%02u %02u:%02u:%02u %20.2f %18.2f\r\n",
 				2000U + (unsigned int)logger_data.rtc_timestamp.year,
 				(unsigned int)logger_data.rtc_timestamp.month,
 				(unsigned int)logger_data.rtc_timestamp.date,

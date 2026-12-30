@@ -33,4 +33,15 @@ typedef struct
 
 #define LOGGER_TX_BUFFER_SIZE    		128
 #define LOGGER_UART_TIMEOUT_MS   		100
+
+/* Fault storage configuration */
+
+#define FAULT_FLASH_START_ADDRESS    0x080E0000U
+#define FAULT_FLASH_END_ADDRESS      0x080FFFFFU
+#define FAULT_FLASH_SECTOR           FLASH_SECTOR_11
+
+#define FAULT_FLASH_SIZE \
+    (FAULT_FLASH_END_ADDRESS - FAULT_FLASH_START_ADDRESS + 1U)
+
+
 #endif

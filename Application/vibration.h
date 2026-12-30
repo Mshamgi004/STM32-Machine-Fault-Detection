@@ -10,7 +10,7 @@
 
 /* Velocity RMS configuration */
 
-#define VIBRATION_SAMPLING_RATE_HZ       400.0f
+#define VIBRATION_SAMPLING_RATE_HZ      400.0f
 #define VIBRATION_SAMPLE_INTERVAL_SEC   (1.0f / VIBRATION_SAMPLING_RATE_HZ)
 
 #define GRAVITY_MPS2                    9.80665f

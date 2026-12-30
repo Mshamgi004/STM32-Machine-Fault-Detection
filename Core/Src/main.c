@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include <stdio.h>
+#include <string.h>
 #include "main.h"
 #include <math.h>
 #include "cmsis_os.h"
@@ -57,7 +58,11 @@ typedef struct
     RTC_Timestamp_t rtc_timestamp;
     float velocity_rms_mmps;
     float temperature_c;
+    uint8_t vibration_status;
+    uint8_t temperature_status;
+    uint8_t machine_status;
 } LoggerData_t;
+
 
 uint32_t acquisition_cycle_id = 0;
 VibrationBufferInfo_t vib_buffer_info[VIBRATION_BUFFER_COUNT];
@@ -178,6 +183,14 @@ volatile uint32_t logger_tx_count = 0U;
 volatile uint32_t logger_tx_error_count = 0U;
 volatile uint32_t logger_format_error_count = 0U;
 
+volatile uint32_t logger_record_size = sizeof(LoggerData_t);
+
+static uint32_t flash_write_address = FAULT_FLASH_START_ADDRESS;
+volatile uint32_t flash_record_count = 0U;
+
+volatile uint32_t flash_write_error_count = 0U;
+
+volatile uint8_t flash_dump_request = 0U;
 
 // Structures to store the calendar values read from the RTC hardware.
 //RTC_TimeTypeDef rtc_time = {0};
@@ -201,8 +214,11 @@ static void MX_USART2_UART_Init(void);
 static void MX_ADC1_Init(void);
 static void MX_IWDG_Init(void);
 static void MX_RTC_Init(void);
-void RTC_ReadCalendar(RTC_Timestamp_t *timestamp);
+void RTC_ReadTimestamp(RTC_Timestamp_t *timestamp);
 void StartDefaultTask(void *argument);
+static void Flash_Init(void);
+static HAL_StatusTypeDef Flash_StoreRecord(const LoggerData_t *record);
+static void Flash_DumpRecords(void);
 
 /* USER CODE BEGIN PFP */
 
@@ -360,7 +376,7 @@ void VibrationAcqTask(void *arg)
 
 			  vib_buffer_info[acq_buffer_index].timestamp_ms = acquisition_end_tick;
 			  vib_buffer_info[acq_buffer_index].acquisition_duration_ms = acquisition_time_ms;
-			  RTC_ReadCalendar(&vib_buffer_info[acq_buffer_index].rtc_timestamp);
+			  RTC_ReadTimestamp(&vib_buffer_info[acq_buffer_index].rtc_timestamp);
 
 			  // Transfer ownership of queue index to temperature task for synchronization
 			  if (xQueueSend(temperature_trigger_queue, &vib_buffer_info[acq_buffer_index], 0) != pdPASS)
@@ -494,6 +510,9 @@ void SystemMonitorTask(void *arg)
         logger_data.rtc_timestamp = vibration_result.rtc_timestamp;
         logger_data.velocity_rms_mmps = vibration_result.velocity_rms_mmps;
         logger_data.temperature_c = temperature_result.temperature_c;
+        logger_data.temperature_status = (uint8_t)temperature_result.status;
+        logger_data.vibration_status = (uint8_t)vibration_result.status;
+        logger_data.machine_status = (uint8_t)machine_status;
 
         // Publish synchronized data to LoggerTask
         if (xQueueSend(logger_queue, &logger_data, 0) == pdPASS)
@@ -542,7 +561,7 @@ void SystemLoggerTask(void *arg)
 	LoggerData_t logger_data;
 	char tx_buffer[LOGGER_TX_BUFFER_SIZE];
 	int tx_length;
-
+	uint8_t rx_data = 0;
 	const char logger_header[] =
 	        "\r\n"
 	        "============================================================\r\n"
@@ -559,10 +578,34 @@ void SystemLoggerTask(void *arg)
 
     while (1)
     {
+    	// Receive UART command from Python
+		if (HAL_UART_Receive(&huart2, &rx_data, 1U, 10U) == HAL_OK)
+		{
+			if (rx_data == 'D')
+			{
+				flash_dump_request = 1U;
+			}
+		}
+
+		// Dump stored Flash records on request
+		if (flash_dump_request == 1U)
+		{
+			Flash_DumpRecords();
+		}
+
         if (xQueueReceive(logger_queue, &logger_data, portMAX_DELAY) == pdPASS)
         {
             logger_received_count++;
             logger_cycle_id = logger_data.cycle_id;
+
+            if ((logger_data.machine_status == MACHINE_ABNORMAL) || (logger_data.machine_status == MACHINE_CRITICAL))
+			{
+//				Flash_StoreRecord(&logger_data);
+            	if (Flash_StoreRecord(&logger_data) != HAL_OK)
+				{
+					flash_write_error_count = flash_write_error_count + 1U;
+				}
+			}
 
             // Format synchronized sensor measurements
 			tx_length = snprintf(tx_buffer, sizeof(tx_buffer), "%04u-%02u-%02u %02u:%02u:%02u %20.2f %18.2f\r\n",
@@ -601,7 +644,7 @@ void Heartbeat_TimerCallback(TimerHandle_t xTimer)
 }
 
 
-void RTC_ReadCalendar(RTC_Timestamp_t *timestamp)
+void RTC_ReadTimestamp(RTC_Timestamp_t *timestamp)
 {
     RTC_TimeTypeDef rtc_time = {0};
     RTC_DateTypeDef rtc_date = {0};
@@ -627,6 +670,132 @@ void RTC_ReadCalendar(RTC_Timestamp_t *timestamp)
     timestamp->date    = rtc_date.Date;
     timestamp->month   = rtc_date.Month;
     timestamp->year    = rtc_date.Year;
+}
+
+static void Flash_Init(void)
+{
+    uint32_t index;           // track which byte we are currently checking in record
+    const uint8_t *read_data;      // read the actual contents of Flash memory
+
+    flash_write_address = FAULT_FLASH_START_ADDRESS;    // initiliaze the flash address
+    flash_record_count = 0;
+
+    // check if sufficient memory is available
+    while (flash_write_address + sizeof(LoggerData_t) - 1 <= FAULT_FLASH_END_ADDRESS)
+    {
+    	read_data = (const uint8_t *)flash_write_address;    // type-casting to pointer to access the actual memory contents at that address.
+        index = 0;
+
+        // checking individual bytes
+        while (index < sizeof(LoggerData_t))
+        {
+        	// break if found any erased Flash byte is present in index
+            if (read_data[index] != 0xFF)
+            {
+                break;    // exit the byte checking loop
+            }
+
+            // move to next index
+            index = index + 1;
+        }
+
+        if (index == sizeof(LoggerData_t))
+        {
+            break;     // exit the record checking loop is all record found in index are empty
+        }
+        flash_record_count = flash_record_count + 1;
+        // Move to the next record
+        flash_write_address = flash_write_address + sizeof(LoggerData_t);
+    }
+}
+
+static HAL_StatusTypeDef Flash_StoreRecord(const LoggerData_t *record)
+{
+    uint32_t data;
+    uint32_t index;
+    const uint8_t *record_data;
+    HAL_StatusTypeDef status;
+
+    if (record == NULL)
+    {
+        return HAL_ERROR;
+    }
+
+    if (flash_write_address + sizeof(LoggerData_t) - 1U > FAULT_FLASH_END_ADDRESS)
+    {
+        return HAL_ERROR;
+    }
+
+    record_data = (const uint8_t *)record;
+
+    if (HAL_FLASH_Unlock() != HAL_OK)
+    {
+        return HAL_ERROR;
+    }
+
+    for (index = 0U; index < sizeof(LoggerData_t); index = index + 4U)
+    {
+        memcpy(&data, &record_data[index], sizeof(data));
+        status = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, flash_write_address + index, data);
+
+        if (status != HAL_OK)
+        {
+            HAL_FLASH_Lock();
+            Flash_Init();
+            return status;
+        }
+    }
+
+    HAL_FLASH_Lock();
+
+    flash_write_address = flash_write_address + sizeof(LoggerData_t);
+    flash_record_count = flash_record_count + 1U;
+
+    return HAL_OK;
+}
+
+static void Flash_DumpRecords(void)
+{
+    static uint32_t index = 0U;
+    const LoggerData_t *record;
+    char tx_buffer[128];
+    int tx_length;
+
+    if (index >= flash_record_count)
+    {
+        index = 0U;
+        flash_dump_request = 0U;
+        return;
+    }
+
+    record = (const LoggerData_t *)(FAULT_FLASH_START_ADDRESS +
+                                   index * sizeof(LoggerData_t));
+
+    tx_length = snprintf(tx_buffer, sizeof(tx_buffer),
+                         "FAULT,%04u-%02u-%02u %02u:%02u:%02u,"
+                         "%.2f,%.2f,%u,%u,%u\r\n",
+                         2000U + (unsigned int)record->rtc_timestamp.year,
+                         (unsigned int)record->rtc_timestamp.month,
+                         (unsigned int)record->rtc_timestamp.date,
+                         (unsigned int)record->rtc_timestamp.hours,
+                         (unsigned int)record->rtc_timestamp.minutes,
+                         (unsigned int)record->rtc_timestamp.seconds,
+                         record->velocity_rms_mmps,
+                         record->temperature_c,
+                         (unsigned int)record->vibration_status,
+                         (unsigned int)record->temperature_status,
+                         (unsigned int)record->machine_status);
+
+    if ((tx_length > 0) && (tx_length < (int)sizeof(tx_buffer)))
+    {
+        if (HAL_UART_Transmit(&huart2,
+                              (uint8_t *)tx_buffer,
+                              (uint16_t)tx_length,
+                              100U) == HAL_OK)
+        {
+            index = index + 1U;
+        }
+    }
 }
 
 /* USER CODE END 0 */
@@ -672,6 +841,7 @@ int main(void)
   MX_RTC_Init();
   /* USER CODE BEGIN 2 */
   LIS3DSH_Init();
+  Flash_Init();
   /* USER CODE END 2 */
 
   /* Init scheduler */
@@ -703,7 +873,7 @@ int main(void)
   // creating the queue for sending final calculated temperature and vibration data
   vibration_result_queue = xQueueCreate(SENSOR_RESULT_QUEUE_LENGTH, sizeof(VibrationData_t));
   temperature_result_queue = xQueueCreate(SENSOR_RESULT_QUEUE_LENGTH, sizeof(TemperatureData_t));
-
+  // creating the queue for logging final results in UART data
   logger_queue = xQueueCreate(LOGGER_QUEUE_LENGTH, sizeof(LoggerData_t));
 
   if((free_buffer_index_queue == NULL) || (ready_buffer_index_queue == NULL))

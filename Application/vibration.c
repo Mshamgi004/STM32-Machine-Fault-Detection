@@ -9,6 +9,10 @@ float velocity_rms_y_mmps = 0.0f;
 float velocity_rms_z_mmps = 0.0f;
 float velocity_rms_max_mmps = 0.0f;
 
+/* Vibration acquisition buffers */
+AccelSampleVal_t accel_samples[VIBRATION_BUFFER_COUNT][NUM_SAMPLES];
+VibrationBufferInfo_t vib_buffer_info[VIBRATION_BUFFER_COUNT];
+
 
 /* Calculate velocity RMS for a single axis */
 float Vibration_CalculateVelocityRMS(const AccelSampleVal_t *samples)
@@ -35,11 +39,7 @@ float Vibration_CalculateVelocityRMS(const AccelSampleVal_t *samples)
 
     for (uint32_t i = 1; i < NUM_SAMPLES; i++)
     {
-        float acc[3] = {
-            samples[i].x_axis_val * scale,
-            samples[i].y_axis_val * scale,
-            samples[i].z_axis_val * scale
-        };
+        float acc[3] = {samples[i].x_axis_val * scale, samples[i].y_axis_val * scale, samples[i].z_axis_val * scale};
 
         for (uint8_t axis = 0; axis < 3; axis++)
         {

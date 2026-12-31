@@ -43,5 +43,17 @@ typedef struct
 #define FAULT_FLASH_SIZE \
     (FAULT_FLASH_END_ADDRESS - FAULT_FLASH_START_ADDRESS + 1U)
 
+/* Structure to hold synchronized sensor measurements */
+typedef struct
+{
+    uint32_t cycle_id;
+    RTC_Timestamp_t rtc_timestamp;
+    float velocity_rms_mmps;
+    float temperature_c;
+    uint8_t vibration_status;
+    uint8_t temperature_status;
+    uint8_t machine_status;
+} LoggerData_t;
+
 
 #endif

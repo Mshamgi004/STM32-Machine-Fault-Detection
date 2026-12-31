@@ -44,11 +44,14 @@ typedef struct
     RTC_Timestamp_t rtc_timestamp;
 } VibrationData_t;
 
-/* RMS variables */
-//extern float rms_x_g;
-//extern float rms_y_g;
-//extern float rms_z_g;
-//extern float rms_3d_g;
+
+typedef struct
+{
+    uint32_t cycle_id;
+    uint32_t timestamp_ms;
+    uint32_t acquisition_duration_ms;
+    RTC_Timestamp_t rtc_timestamp;
+} VibrationBufferInfo_t;
 
 /* Velocity RMS variables (mm/s) */
 
@@ -61,5 +64,7 @@ extern float velocity_rms_max_mmps;
 float Vibration_CalculateRMS(const AccelSampleVal_t *samples);
 VibrationStatus_t Vibration_Classify(float velocity_rms);
 float Vibration_CalculateVelocityRMS(const AccelSampleVal_t *samples);
+extern AccelSampleVal_t accel_samples[VIBRATION_BUFFER_COUNT][NUM_SAMPLES];
+extern VibrationBufferInfo_t vib_buffer_info[VIBRATION_BUFFER_COUNT];
 
 #endif

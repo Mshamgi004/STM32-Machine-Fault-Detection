@@ -21,14 +21,14 @@
 
 /* Velocity thresholds (mm/s) */
 
-#define VIBRATION_ABNORMAL_THRESHOLD     4.5f
+#define VIBRATION_WARNING_THRESHOLD     4.5f
 #define VIBRATION_CRITICAL_THRESHOLD     7.0f
 
 /* Vibration classification */
 typedef enum
 {
     VIBRATION_NORMAL = 0,
-    VIBRATION_ABNORMAL,
+    VIBRATION_WARNING,
     VIBRATION_CRITICAL
 } VibrationStatus_t;
 

@@ -9,9 +9,9 @@ MachineStatus_t Machine_Classify(VibrationStatus_t vibration, TemperatureStatus_
     {
         return MACHINE_CRITICAL;
     }
-    else if ((vibration == VIBRATION_ABNORMAL) || (temperature == TEMPERATURE_ABNORMAL))
+    else if ((vibration == VIBRATION_WARNING) || (temperature == TEMPERATURE_WARNING))
     {
-        return MACHINE_ABNORMAL;
+        return MACHINE_WARNING;
     }
     else
     {
@@ -30,7 +30,7 @@ void Machine_UpdateLED(MachineStatus_t status)
             HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_RESET);
             HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
             break;
-        case MACHINE_ABNORMAL:
+        case MACHINE_WARNING:
             HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_SET);
             HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
             break;

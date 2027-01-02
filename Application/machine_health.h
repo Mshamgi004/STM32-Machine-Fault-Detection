@@ -8,7 +8,7 @@
 typedef enum
 {
     MACHINE_NORMAL = 0,
-    MACHINE_ABNORMAL,
+    MACHINE_WARNING,
     MACHINE_CRITICAL
 } MachineStatus_t;
 

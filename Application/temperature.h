@@ -4,7 +4,7 @@
 #include <stdint.h>
 /* Temperature thresholds */
 
-#define TEMPERATURE_ABNORMAL_THRESHOLD    35.0f
+#define TEMPERATURE_WARNING_THRESHOLD     35.0f
 #define TEMPERATURE_CRITICAL_THRESHOLD    50.0f
 #define TEMPERATURE_TASK_PERIOD_MS    	  1000U
 
@@ -13,7 +13,7 @@
 typedef enum
 {
     TEMPERATURE_NORMAL = 0,
-    TEMPERATURE_ABNORMAL,
+    TEMPERATURE_WARNING,
     TEMPERATURE_CRITICAL
 } TemperatureStatus_t;
 

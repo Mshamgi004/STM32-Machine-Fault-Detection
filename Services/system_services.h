@@ -15,5 +15,5 @@ void Watchdog_Refresh(void);
 
 /* RTC services */
 void RTC_ReadTimestamp(RTC_Timestamp_t *timestamp);
-
+void RTC_SyncFromUART(void);
 #endif /* SYSTEM_SERVICES_H */

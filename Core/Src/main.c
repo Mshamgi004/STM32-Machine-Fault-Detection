@@ -117,9 +117,11 @@ int main(void)
   MX_SPI1_Init();
   MX_USART2_UART_Init();
   MX_ADC1_Init();
-  MX_IWDG_Init();
   MX_RTC_Init();
+
   /* USER CODE BEGIN 2 */
+  RTC_SyncFromUART();
+  MX_IWDG_Init();
   LIS3DSH_Init();
   Flash_Init();
   /* USER CODE END 2 */

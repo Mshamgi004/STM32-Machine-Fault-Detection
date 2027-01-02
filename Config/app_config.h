@@ -19,7 +19,7 @@ typedef struct
 
 /* Temperature thresholds (Celsius) */
 
-#define TEMPERATURE_ABNORMAL_THRESHOLD  35.0f    // Temperature threshold set for abnormal condition
+#define TEMPERATURE_WARNING_THRESHOLD   35.0f    // Temperature threshold set for abnormal condition
 #define TEMPERATURE_CRITICAL_THRESHOLD  50.0f    // Temperature threshold set for abnormal condition
 
 #define SENSOR_RESULT_QUEUE_LENGTH    	2        // Length of queue to share the combined data
@@ -39,7 +39,7 @@ typedef struct
 #define FAULT_FLASH_START_ADDRESS    0x080E0000U
 #define FAULT_FLASH_END_ADDRESS      0x080FFFFFU
 #define FAULT_FLASH_SECTOR           FLASH_SECTOR_11
-
+#define RTC_SYNC_TIMEOUT_MS     	 5000
 #define FAULT_FLASH_SIZE \
     (FAULT_FLASH_END_ADDRESS - FAULT_FLASH_START_ADDRESS + 1U)
 

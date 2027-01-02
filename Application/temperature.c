@@ -7,9 +7,9 @@ TemperatureStatus_t Temperature_Classify(float temperature)
     {
         return TEMPERATURE_CRITICAL;
     }
-    else if (temperature >= TEMPERATURE_ABNORMAL_THRESHOLD)
+    else if (temperature >= TEMPERATURE_WARNING_THRESHOLD)
     {
-        return TEMPERATURE_ABNORMAL;
+        return TEMPERATURE_WARNING;
     }
     else
     {

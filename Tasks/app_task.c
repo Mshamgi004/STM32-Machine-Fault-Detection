@@ -122,6 +122,17 @@ static volatile uint32_t logger_tx_error_count = 0U;
 static volatile uint32_t logger_format_error_count = 0U;
 
 static volatile uint32_t flash_write_error_count = 0U;
+
+
+static volatile uint32_t system_monitor_start_tick = 0U;
+static volatile uint32_t system_monitor_end_tick = 0U;
+static volatile uint32_t system_monitor_processing_time_ms = 0U;
+
+static volatile uint32_t system_logger_start_tick = 0U;
+static volatile uint32_t system_logger_end_tick = 0U;
+static volatile uint32_t system_logger_processing_time_ms = 0U;
+
+
 void RTC_ReadTimestamp(RTC_Timestamp_t *timestamp);
 
 
@@ -238,7 +249,6 @@ static void TemperatureTask(void *arg)
                 Error_Handler();
             }
 		}
-		// vTaskDelayUntil(&lastWakeTime, pdMS_TO_TICKS(1000));
 	}
 }
 
@@ -311,6 +321,7 @@ static void VibrationAcqTask(void *arg)
 			  sample_count++;
 			  total_samples_acquired++;
 
+			  // Debug logs printing
 			  uint32_t current_tick = HAL_GetTick();
 
 			  sampling_elapsed_ms = current_tick - sampling_start_tick;
@@ -335,6 +346,8 @@ static void VibrationAcqTask(void *arg)
 			      previous_sample_total = total_samples_acquired;
 			      sampling_start_tick = current_tick;
 			  }
+
+			  // Debug logs printing
 		  }
 
 		  acquisition_end_tick = HAL_GetTick();
@@ -442,9 +455,10 @@ static void SystemMonitorTask(void *arg)
         // Receive temperature result
         xQueueReceive(temperature_result_queue, &temperature_result, portMAX_DELAY);
 
-        // Synchronize both sensor results
+        // Synchronize both sensor results if not happened
         while (vibration_result.cycle_id != temperature_result.cycle_id)
         {
+        	// match the cycle id if there is a difference in both
             if (vibration_result.cycle_id < temperature_result.cycle_id)
             {
                 xQueueReceive(vibration_result_queue, &vibration_result, portMAX_DELAY);
@@ -454,13 +468,11 @@ static void SystemMonitorTask(void *arg)
             	xQueueReceive(temperature_result_queue, &temperature_result, portMAX_DELAY);
             }
         }
-
+        system_monitor_start_tick = HAL_GetTick();
         // Update synchronized cycle ID
         monitor_cycle_id = vibration_result.cycle_id;
-
         // Determine overall machine health
         machine_status = Machine_Classify(vibration_result.status, temperature_result.status);
-
         // Update machine health LEDs
         Machine_UpdateLED(machine_status);
 
@@ -491,26 +503,30 @@ static void SystemMonitorTask(void *arg)
 
         // Refresh watch-dog after successful monitoring cycle
         Watchdog_Refresh();
+
+        system_monitor_end_tick = HAL_GetTick();
+        system_monitor_processing_time_ms = system_monitor_end_tick - system_monitor_start_tick;
     }
 }
 
 
 static void SystemLoggerTask(void *arg)
 {
-	LoggerData_t logger_data;
-	char tx_buffer[LOGGER_TX_BUFFER_SIZE];
+	LoggerData_t logger_data;               // Creates a local structure to receive the synchronized resul
+	char tx_buffer[LOGGER_TX_BUFFER_SIZE];  // Creates a character buffer of 128 bytes
 	int tx_length;
-	uint8_t rx_data = 0;
+	uint8_t rx_data = 0;                    // Stores one byte received through USART2
+	const char *status_message;             // status message for current reading
 	const char logger_header[] =
 	        "\r\n"
-	        "============================================================\r\n"
+	        "===================================================================================\r\n"
 	        "           MACHINE FAULT DETECTION SYSTEM\r\n"
-	        "============================================================\r\n"
-	        "TIMESTAMP            VELOCITY RMS (mm/s)    TEMPERATURE (C)\r\n"
-	        "------------------------------------------------------------\r\n";
+	        "===================================================================================\r\n"
+	        "TIMESTAMP            VELOCITY RMS (mm/s)     TEMPERATURE (C)\r\n     MACHINE STATUS\r\n"
+	        "------------------------------------------------------------=======================\r\n";
 
 	// Transmit header once during task startup */
-	if (HAL_UART_Transmit(&huart2, (uint8_t *)logger_header, sizeof(logger_header) - 1U, LOGGER_UART_TIMEOUT_MS) != HAL_OK)
+	if (HAL_UART_Transmit(&huart2, (uint8_t *)logger_header, sizeof(logger_header) - 1, LOGGER_UART_TIMEOUT_MS) != HAL_OK)
 	{
 		logger_tx_error_count++;
 	}
@@ -527,26 +543,51 @@ static void SystemLoggerTask(void *arg)
 		}
 
 		// Dump stored Flash records on request
-		if (Flash_IsDumpRequested() == 1U)
+		if (Flash_IsDumpRequested() == 1)
 		{
 		    Flash_DumpRecords();
 		}
 
+		// Receive data from System Monitor task
         if (xQueueReceive(logger_queue, &logger_data, portMAX_DELAY) == pdPASS)
         {
+        	system_logger_start_tick = HAL_GetTick();
             logger_received_count++;
+            // Debugging
             logger_cycle_id = logger_data.cycle_id;
 
-            if ((logger_data.machine_status == MACHINE_ABNORMAL) || (logger_data.machine_status == MACHINE_CRITICAL))
+            // Only store issue related data in the flash section
+            if ((logger_data.machine_status == MACHINE_WARNING) || (logger_data.machine_status == MACHINE_CRITICAL))
 			{
+            	// Store records of issue related logs
             	if (Flash_StoreRecord(&logger_data) != HAL_OK)
 				{
 					flash_write_error_count = flash_write_error_count + 1U;
 				}
 			}
 
+            // Determine machine status message
+            switch (logger_data.machine_status)
+            {
+                case MACHINE_NORMAL:
+                    status_message = "NORMAL";
+                    break;
+
+                case MACHINE_WARNING:
+                    status_message = "[WARNING] Device giving WARNING signs !!!";
+                    break;
+
+                case MACHINE_CRITICAL:
+                    status_message = "[CRITICAL] Hurry Help ! Device under critical situation";
+                    break;
+
+                default:
+                    status_message = "UNKNOWN";
+                    break;
+            }
+
             // Format synchronized sensor measurements
-			tx_length = snprintf(tx_buffer, sizeof(tx_buffer), "%04u-%02u-%02u %02u:%02u:%02u %20.2f %18.2f\r\n",
+			tx_length = snprintf(tx_buffer, sizeof(tx_buffer), "%04u-%02u-%02u %02u:%02u:%02u %20.2f %18.2f %s\r\n",
 				2000U + (unsigned int)logger_data.rtc_timestamp.year,
 				(unsigned int)logger_data.rtc_timestamp.month,
 				(unsigned int)logger_data.rtc_timestamp.date,
@@ -554,7 +595,8 @@ static void SystemLoggerTask(void *arg)
 				(unsigned int)logger_data.rtc_timestamp.minutes,
 				(unsigned int)logger_data.rtc_timestamp.seconds,
 				logger_data.velocity_rms_mmps,
-				logger_data.temperature_c);
+				logger_data.temperature_c,
+				status_message);
 
 			if ((tx_length > 0) && ((size_t)tx_length < sizeof(tx_buffer)))
 			{
@@ -571,6 +613,11 @@ static void SystemLoggerTask(void *arg)
 			{
 				logger_format_error_count++;
 			}
+
+			 system_logger_end_tick = HAL_GetTick();
+
+			 system_logger_processing_time_ms = system_logger_end_tick - system_logger_start_tick;
         }
+
     }
 }

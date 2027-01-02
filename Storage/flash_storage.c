@@ -23,37 +23,35 @@ void Flash_Init(void)
     uint32_t byte_index;
     const uint8_t *flash_record_ptr;
 
-    /* Initialize Flash storage address and record count */
+    // Initialize Flash storage address and record count
     flash_write_address = FAULT_FLASH_START_ADDRESS;
-    flash_record_count = 0U;
-    /* Ensure sufficient space exists for a complete record */
-
+    flash_record_count = 0;
+    // Ensure sufficient space exists for a complete record
     while ((flash_write_address + sizeof(LoggerData_t) - 1U) <= FAULT_FLASH_END_ADDRESS)
     {
-        /* Point to the current Flash record */
+        // Point to the current Flash record
         flash_record_ptr = (const uint8_t *)flash_write_address;
-        byte_index = 0U;
+        byte_index = 0;
 
-        /* Check whether the entire record is erased */
+        // Check whether the entire record is erased
         while (byte_index < sizeof(LoggerData_t))
         {
-            if (flash_record_ptr[byte_index] != 0xFFU)
+            if (flash_record_ptr[byte_index] != 0xFF)
             {
-                /* Non-erased byte found */
-                break;
+                break;  // Non-erased byte found
             }
             byte_index++;
         }
 
-        /* Stop scanning when an empty record slot is found */
+        // Stop scanning when an empty record slot is found
         if (byte_index == sizeof(LoggerData_t))
         {
             break;
         }
 
-        /* Update occupied record count */
+        // Update occupied record count
         flash_record_count++;
-        /* Advance to the next record */
+        // Advance to the next record
         flash_write_address += sizeof(LoggerData_t);
     }
 }
@@ -75,6 +73,7 @@ HAL_StatusTypeDef Flash_StoreRecord(const LoggerData_t *record)
         return HAL_ERROR;
     }
 
+    // Type-casting to byte pointer so to access the structure as a continuous sequence of raw byte
     record_data = (const uint8_t *)record;
 
     if (HAL_FLASH_Unlock() != HAL_OK)
@@ -84,7 +83,9 @@ HAL_StatusTypeDef Flash_StoreRecord(const LoggerData_t *record)
 
     for (index = 0U; index < sizeof(LoggerData_t); index = index + 4U)
     {
+    	// copies four bytes of our source structure into the local record_data variable.
         memcpy(&data, &record_data[index], sizeof(data));
+    	// Assuming our structure size is 24 bytes, we require six Flash programming operations.
         status = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, flash_write_address + index, data);
 
         if (status != HAL_OK)
@@ -97,6 +98,7 @@ HAL_StatusTypeDef Flash_StoreRecord(const LoggerData_t *record)
 
     HAL_FLASH_Lock();
 
+    // Update the next storage address
     flash_write_address = flash_write_address + sizeof(LoggerData_t);
     flash_record_count = flash_record_count + 1U;
 
@@ -117,8 +119,8 @@ void Flash_DumpRecords(void)
         return;
     }
 
-    record = (const LoggerData_t *)(FAULT_FLASH_START_ADDRESS +
-                                   index * sizeof(LoggerData_t));
+    //  record pointer now points to the same Flash memory location where Flash_StoreRecord() previously saved the record.
+    record = (const LoggerData_t *)(FAULT_FLASH_START_ADDRESS + index * sizeof(LoggerData_t));
 
     tx_length = snprintf(tx_buffer, sizeof(tx_buffer),
                          "FAULT,%04u-%02u-%02u %02u:%02u:%02u,"
@@ -137,10 +139,8 @@ void Flash_DumpRecords(void)
 
     if ((tx_length > 0) && (tx_length < (int)sizeof(tx_buffer)))
     {
-        if (HAL_UART_Transmit(&huart2,
-                              (uint8_t *)tx_buffer,
-                              (uint16_t)tx_length,
-                              100U) == HAL_OK)
+    	// Send fault records to the receiving Python Console from HOST
+        if (HAL_UART_Transmit(&huart2, (uint8_t *)tx_buffer, (uint16_t)tx_length, 100U) == HAL_OK)
         {
             index = index + 1U;
         }
@@ -154,5 +154,5 @@ uint8_t Flash_IsDumpRequested(void)
 
 void Flash_RequestDump(void)
 {
-    flash_dump_request = 1U;
+    flash_dump_request = 1;
 }

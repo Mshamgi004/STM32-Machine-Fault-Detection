@@ -80,9 +80,9 @@ VibrationStatus_t Vibration_Classify(float rms_value)
     {
         return VIBRATION_CRITICAL;
     }
-    else if (rms_value >= VIBRATION_ABNORMAL_THRESHOLD)
+    else if (rms_value >= VIBRATION_WARNING_THRESHOLD)
     {
-        return VIBRATION_ABNORMAL;
+        return VIBRATION_WARNING;
     }
     else
     {
